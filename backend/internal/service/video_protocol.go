@@ -14,10 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 const VideoUnifiedContextKey = "video_unified"
@@ -59,8 +60,9 @@ func PrepareUnifiedVideoRequest(c *gin.Context, platform string, body []byte) (G
 }
 
 type capturedVideoResponse struct {
-	response *http.Response
-	body     []byte
+	response  *http.Response
+	body      []byte
+	storedURL string
 }
 
 func applyVideoPending(c *gin.Context, result *OpenAIForwardResult) {
@@ -338,7 +340,20 @@ func videoAspectRatio(size string) string {
 	return fmt.Sprintf("%d:%d", w/a, h/a)
 }
 
-func writeProviderVideoResponse(c *gin.Context, resp *http.Response, data []byte, result *OpenAIForwardResult, endpoint GrokMediaEndpoint, filter *responseheaders.CompiledHeaderFilter) {
+func (s *OpenAIGatewayService) writeProviderVideoResponse(c *gin.Context, resp *http.Response, data []byte, result *OpenAIForwardResult, endpoint GrokMediaEndpoint, account *Account) {
+	var storedURL string
+	var transferErr error
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		data, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, data, result.ResponseID)
+		if transferErr != nil {
+			logger.FromContext(c.Request.Context()).Warn("media_result_transfer.video_failed", zap.Error(transferErr))
+			resp = &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}}}
+			data = imageTaskErrorJSON("api_error", mediaResultTransferMessage)
+			if endpoint.IsGenerationRequest() || c.Request.Method == http.MethodPost {
+				data, _ = sjson.SetBytes(data, "id", PublicVideoTaskID(result.ResponseID))
+			}
+		}
+	}
 	publicModel := result.Model
 	if value, ok := c.Get(VideoPendingContextKey); ok {
 		if pending, valid := value.(*GrokVideoPendingBilling); valid && pending.OriginalModel != "" {
@@ -347,7 +362,7 @@ func writeProviderVideoResponse(c *gin.Context, resp *http.Response, data []byte
 	} else if name, ok := RequestedPublicModelFromContext(c.Request.Context()); ok {
 		publicModel = name
 	}
-	if c.GetBool(VideoUnifiedContextKey) {
+	if transferErr == nil && c.GetBool(VideoUnifiedContextKey) {
 		publicResult := *result
 		publicResult.Model = publicModel
 		if endpoint.IsVideoAPIPassthrough() {
@@ -365,11 +380,17 @@ func writeProviderVideoResponse(c *gin.Context, resp *http.Response, data []byte
 			}
 		}
 	}
+	if storedURL != "" {
+		resp.Header.Del("Content-Length")
+		if c.GetBool(VideoUnifiedContextKey) {
+			data, _ = sjson.SetBytes(data, "url", storedURL)
+		}
+	}
 	if c.GetBool(VideoCaptureResponseContextKey) {
-		c.Set(videoCapturedResponseKey, capturedVideoResponse{response: resp, body: data})
+		c.Set(videoCapturedResponseKey, capturedVideoResponse{response: resp, body: data, storedURL: storedURL})
 		return
 	}
-	writeGrokMediaResponse(c, resp, data, filter)
+	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
 }
 
 func (s *OpenAIGatewayService) FlushVideoResponse(c *gin.Context) {

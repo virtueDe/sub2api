@@ -77,6 +77,8 @@ type cachedGatewayForwardingSettings struct {
 
 	imageUpstreamResponsePassthroughEnabled    bool
 	imageUpstreamResponsePassthroughAccountIDs []int64
+	mediaResultTransferEnabled                 bool
+	mediaResultTransferGroupIDs                []int64
 	imageForceURLResponseEnabled               bool
 	imageForceURLResponseAccountIDs            []int64
 
@@ -890,6 +892,8 @@ type gatewayForwardingSettingsResult struct {
 
 	imageUpstreamResponsePassthroughEnabled    bool
 	imageUpstreamResponsePassthroughAccountIDs []int64
+	mediaResultTransferEnabled                 bool
+	mediaResultTransferGroupIDs                []int64
 	imageForceURLResponseEnabled               bool
 	imageForceURLResponseAccountIDs            []int64
 }
@@ -921,6 +925,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 
 				imageUpstreamResponsePassthroughEnabled:    cached.imageUpstreamResponsePassthroughEnabled,
 				imageUpstreamResponsePassthroughAccountIDs: append([]int64(nil), cached.imageUpstreamResponsePassthroughAccountIDs...),
+				mediaResultTransferEnabled:                 cached.mediaResultTransferEnabled,
+				mediaResultTransferGroupIDs:                append([]int64(nil), cached.mediaResultTransferGroupIDs...),
 				imageForceURLResponseEnabled:               cached.imageForceURLResponseEnabled,
 				imageForceURLResponseAccountIDs:            append([]int64(nil), cached.imageForceURLResponseAccountIDs...),
 			}
@@ -953,6 +959,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 
 					imageUpstreamResponsePassthroughEnabled:    cached.imageUpstreamResponsePassthroughEnabled,
 					imageUpstreamResponsePassthroughAccountIDs: append([]int64(nil), cached.imageUpstreamResponsePassthroughAccountIDs...),
+					mediaResultTransferEnabled:                 cached.mediaResultTransferEnabled,
+					mediaResultTransferGroupIDs:                append([]int64(nil), cached.mediaResultTransferGroupIDs...),
 					imageForceURLResponseEnabled:               cached.imageForceURLResponseEnabled,
 					imageForceURLResponseAccountIDs:            append([]int64(nil), cached.imageForceURLResponseAccountIDs...),
 				}, nil
@@ -983,6 +991,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 			SettingKeyImageURLResponseB64AccountIDs,
 			SettingKeyImageUpstreamResponsePassthroughEnabled,
 			SettingKeyImageUpstreamResponsePassthroughAccountIDs,
+			SettingKeyMediaResultTransferEnabled,
+			SettingKeyMediaResultTransferGroupIDs,
 			SettingKeyImageForceURLResponseEnabled,
 			SettingKeyImageForceURLResponseAccountIDs,
 		})
@@ -1050,6 +1060,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 		imageURLResponseB64AccountIDs := parseSettingInt64List(values[SettingKeyImageURLResponseB64AccountIDs])
 		imageUpstreamResponsePassthroughEnabled := values[SettingKeyImageUpstreamResponsePassthroughEnabled] == "true"
 		imageUpstreamResponsePassthroughAccountIDs := parseSettingInt64List(values[SettingKeyImageUpstreamResponsePassthroughAccountIDs])
+		mediaResultTransferEnabled := values[SettingKeyMediaResultTransferEnabled] == "true"
+		mediaResultTransferGroupIDs := parseSettingInt64List(values[SettingKeyMediaResultTransferGroupIDs])
 		imageForceURLResponseEnabled := values[SettingKeyImageForceURLResponseEnabled] == "true"
 		imageForceURLResponseAccountIDs := parseSettingInt64List(values[SettingKeyImageForceURLResponseAccountIDs])
 		gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
@@ -1076,6 +1088,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 
 			imageUpstreamResponsePassthroughEnabled:    imageUpstreamResponsePassthroughEnabled,
 			imageUpstreamResponsePassthroughAccountIDs: imageUpstreamResponsePassthroughAccountIDs,
+			mediaResultTransferEnabled:                 mediaResultTransferEnabled,
+			mediaResultTransferGroupIDs:                mediaResultTransferGroupIDs,
 			imageForceURLResponseEnabled:               imageForceURLResponseEnabled,
 			imageForceURLResponseAccountIDs:            imageForceURLResponseAccountIDs,
 
@@ -1105,6 +1119,8 @@ func (s *SettingService) getGatewayForwardingSettingsCached(ctx context.Context)
 
 			imageUpstreamResponsePassthroughEnabled:    imageUpstreamResponsePassthroughEnabled,
 			imageUpstreamResponsePassthroughAccountIDs: imageUpstreamResponsePassthroughAccountIDs,
+			mediaResultTransferEnabled:                 mediaResultTransferEnabled,
+			mediaResultTransferGroupIDs:                mediaResultTransferGroupIDs,
 			imageForceURLResponseEnabled:               imageForceURLResponseEnabled,
 			imageForceURLResponseAccountIDs:            imageForceURLResponseAccountIDs,
 		}, nil

@@ -301,7 +301,14 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					firstTokenMs = &ms
 				}
 
-				cw.Fprintf("data: %s\n\n", payload)
+				if !errorEventSent {
+					rewritten, transferErr := transferNativeGeminiImages(c, []byte(payload))
+					if transferErr != nil {
+						sendErrorEvent("media_result_transfer_failed")
+					} else {
+						cw.Fprintf("data: %s\n\n", rewritten)
+					}
+				}
 				continue
 			}
 
@@ -532,7 +539,7 @@ returnResponse:
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
-	c.Data(http.StatusOK, "application/json", respBody)
+	writeNativeGeminiImageResponse(c, http.StatusOK, "application/json", respBody)
 
 	return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 }

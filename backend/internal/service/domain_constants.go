@@ -589,6 +589,8 @@ const (
 
 	SettingKeyImageUpstreamResponsePassthroughEnabled    = "image_upstream_response_passthrough_enabled"
 	SettingKeyImageUpstreamResponsePassthroughAccountIDs = "image_upstream_response_passthrough_account_ids"
+	SettingKeyMediaResultTransferEnabled                 = "media_result_transfer_enabled"
+	SettingKeyMediaResultTransferGroupIDs                = "media_result_transfer_group_ids"
 	SettingKeyImageForceURLResponseEnabled               = "image_force_url_response_enabled"
 	SettingKeyImageForceURLResponseAccountIDs            = "image_force_url_response_account_ids"
 	SettingKeyImageDiagnosticEnabled                     = "image_diagnostic_enabled"

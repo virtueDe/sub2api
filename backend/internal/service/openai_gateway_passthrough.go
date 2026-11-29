@@ -2159,6 +2159,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	imageTransfer := s.newResponsesImageTransfer(c)
 	var firstTokenMs *int
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
@@ -2450,6 +2451,17 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
 			}
+			if imageTransfer != nil && !clientDisconnected && gjson.ValidBytes(dataBytes) {
+				rewritten, transferErr := imageTransfer.rewrite(dataBytes)
+				if transferErr != nil {
+					stopKeepalive()
+					_, _ = fmt.Fprintf(w, "\nevent: error\ndata: {\"type\":\"error\",\"code\":\"media_result_transfer_failed\",\"message\":%q}\n\n", mediaResultTransferMessage)
+					flushPending = true
+					MarkResponseCommitted(c)
+					return resultWithUsage(), transferErr
+				}
+				line = "data: " + string(rewritten)
+			}
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
@@ -2643,8 +2655,15 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	out, transferErr := s.prepareResponsesImageTransfer(c, body, true)
+	if transferErr != nil {
+		c.Writer.Header().Del("Content-Length")
+		writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, out) {
+		if !bytes.Equal(out, body) {
+			c.Writer.Header().Del("Content-Length")
+		}
+		c.Data(resp.StatusCode, contentType, out)
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
@@ -2725,11 +2744,18 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+	out, transferErr := s.prepareResponsesImageTransfer(c, body, ok)
+	if transferErr != nil {
+		c.Writer.Header().Del("Content-Length")
+		writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, out) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
-		c.Data(resp.StatusCode, contentType, body)
+		if !bytes.Equal(out, body) {
+			c.Writer.Header().Del("Content-Length")
+		}
+		c.Data(resp.StatusCode, contentType, out)
 	}
 
 	return &openaiNonStreamingResultPassthrough{

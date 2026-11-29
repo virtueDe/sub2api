@@ -1588,7 +1588,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			b, _ := json.Marshal(collected)
 			upstreamResponseModelObserverFromContext(c).ObserveGemini(b)
 			observeGeminiImageOutputs(c, b)
-			c.Data(http.StatusOK, "application/json", b)
+			writeNativeGeminiImageResponse(c, http.StatusOK, "application/json", b)
 			usage = usageObj
 		} else {
 			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, account, requestID)
@@ -2898,7 +2898,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	c.Data(resp.StatusCode, contentType, respBody)
+	writeNativeGeminiImageResponse(c, resp.StatusCode, contentType, respBody)
 
 	if u := extractGeminiUsage(respBody); u != nil {
 		return u, nil
@@ -2949,6 +2949,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
 	finished := false
+	transferFailed := false
 
 	for {
 		line, err := reader.ReadLineString()
@@ -2995,14 +2996,22 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						firstTokenMs = &ms
 					}
 
-					if isOAuth {
-						// SSE format requires double newline (\n\n) to separate events
-						_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
-					} else {
-						// Pass-through for AI Studio responses.
-						_, _ = io.WriteString(c.Writer, line)
+					if !transferFailed {
+						rewritten, transferErr := transferNativeGeminiImages(c, rawBytes)
+						if transferErr != nil {
+							transferFailed = true
+							_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":{\"message\":%q}}\n\n", mediaResultTransferMessage)
+							flusher.Flush()
+						} else if isOAuth || !bytes.Equal(rewritten, rawBytes) {
+							rawToWrite = string(rewritten)
+							// SSE format requires double newline (\n\n) to separate events
+							_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+						} else {
+							// Pass-through for AI Studio responses.
+							_, _ = io.WriteString(c.Writer, line)
+						}
+						flusher.Flush()
 					}
-					flusher.Flush()
 				}
 			} else {
 				if !sawDataEvent {

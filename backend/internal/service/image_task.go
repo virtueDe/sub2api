@@ -206,15 +206,22 @@ func (s *ImageTaskService) CompleteWithOutcome(ctx context.Context, id string, s
 	if !json.Valid(result) {
 		return nil, s.Fail(ctx, id, http.StatusBadGateway, imageTaskErrorJSON("api_error", "upstream returned a non-JSON image response"))
 	}
-	if imageUpstreamResponsePassthrough(ctx) {
+	forceTransfer := requiredMediaResultTransfer(ctx)
+	if !forceTransfer && imageUpstreamResponsePassthrough(ctx) {
 		return nil, s.finish(ctx, id, ImageTaskStatusCompleted, statusCode, result, nil)
 	}
 	resolveTiming := imagetiming.Start(ctx, "storage_resolve")
 	uploader, _ := s.current()
 	resolveTiming.End(nil, zap.Bool("storage_enabled", uploader != nil))
-	if uploader != nil {
+	if uploader != nil || forceTransfer {
 		storeTiming := imagetiming.Start(ctx, "result_store")
-		rewritten, err := uploader.rewrite(storeTiming.Context(ctx), id, result, false, imageUpstreamResponsePassthroughItems(ctx))
+		var rewritten json.RawMessage
+		var err error
+		if forceTransfer {
+			rewritten, err = uploader.transferImageResult(storeTiming.Context(ctx), id, result)
+		} else {
+			rewritten, err = uploader.rewrite(storeTiming.Context(ctx), id, result, false, imageUpstreamResponsePassthroughItems(ctx))
+		}
 		storeTiming.End(err)
 		if err != nil {
 			// 转存失败不回退存 base64，避免大 blob 撑爆 Redis：直接把任务标记为失败。

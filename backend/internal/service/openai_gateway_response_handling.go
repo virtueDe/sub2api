@@ -159,6 +159,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	imageTransfer := s.newResponsesImageTransfer(c)
 	responseID := ""
 	var firstOutputScanGuard atomic.Bool
 	firstOutputScanGuard.Store(stageFirstOutput)
@@ -715,6 +716,16 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if stampedData, stamped := createdAtStamper.Stamp(dataBytes, eventType); stamped {
 				dataBytes = stampedData
 				data = string(stampedData)
+				line = "data: " + data
+			}
+			if imageTransfer != nil && !clientDisconnected && gjson.ValidBytes(dataBytes) {
+				rewritten, transferErr := imageTransfer.rewrite(dataBytes)
+				if transferErr != nil {
+					sendErrorEvent("media_result_transfer_failed", mediaResultTransferMessage)
+					streamEarlyErr = transferErr
+					return
+				}
+				data = string(rewritten)
 				line = "data: " + data
 			}
 			// Replace model in response if needed.
@@ -1793,8 +1804,15 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Data(resp.StatusCode, contentType, body)
+	out, transferErr := s.prepareResponsesImageTransfer(c, body, true)
+	if transferErr != nil {
+		c.Writer.Header().Del("Content-Length")
+		writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, out) {
+		if !bytes.Equal(out, body) {
+			c.Writer.Header().Del("Content-Length")
+		}
+		c.Data(resp.StatusCode, contentType, out)
 	}
 
 	return &openaiNonStreamingResult{
@@ -1905,11 +1923,18 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+	out, transferErr := s.prepareResponsesImageTransfer(c, body, ok)
+	if transferErr != nil {
+		c.Writer.Header().Del("Content-Length")
+		writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, out) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
-		c.Data(resp.StatusCode, contentType, body)
+		if !bytes.Equal(out, body) {
+			c.Writer.Header().Del("Content-Length")
+		}
+		c.Data(resp.StatusCode, contentType, out)
 	}
 
 	return &openaiNonStreamingResult{

@@ -291,6 +291,9 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 	defer cancel()
 	timingCtx, finishTiming := service.BeginImageTaskTiming(taskCtx.Request.Context())
 	taskCtx.Request = taskCtx.Request.WithContext(timingCtx)
+	if apiKey, ok := middleware2.GetAPIKeyFromContext(taskCtx); ok && h.openAI != nil && h.openAI.gatewayService.MediaResultTransferEnabled(timingCtx, apiKey) {
+		taskCtx.Request = taskCtx.Request.WithContext(service.WithRequiredMediaResultTransfer(timingCtx))
+	}
 	var executionErr error
 	defer func() { finishTiming(executionErr) }()
 	defer func() {

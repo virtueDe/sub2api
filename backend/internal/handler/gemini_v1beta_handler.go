@@ -588,6 +588,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	}
 	fs := NewFailoverState(maxAccountSwitches, hasBoundSession)
 	if action != "countTokens" && service.IsGeminiImageGenerationIntent(body, modelName, reqModel, urlModel) {
+		if c.Request.Context().Value(geminiCompatibilityImageKey{}) == nil {
+			h.openAIGatewayService.EnableNativeGeminiImageTransfer(c)
+		}
 		settlementCtx, beginErr := h.gatewayService.BeginGeminiImageSettlement(c.Request.Context(), apiKey)
 		if beginErr != nil {
 			reqLog.Error("gemini.settlement_begin_failed", zap.Error(beginErr))

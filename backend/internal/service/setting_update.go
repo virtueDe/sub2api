@@ -483,6 +483,12 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, fmt.Errorf("marshal image upstream response passthrough account ids: %w", err)
 	}
 	updates[SettingKeyImageUpstreamResponsePassthroughAccountIDs] = string(passthroughAccountIDsJSON)
+	updates[SettingKeyMediaResultTransferEnabled] = strconv.FormatBool(settings.MediaResultTransferEnabled)
+	mediaGroupIDsJSON, err := json.Marshal(normalizeSettingInt64List(settings.MediaResultTransferGroupIDs))
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyMediaResultTransferGroupIDs] = string(mediaGroupIDsJSON)
 	updates[SettingKeyImageForceURLResponseEnabled] = strconv.FormatBool(settings.ImageForceURLResponseEnabled)
 	forceURLAccountIDsJSON, err := json.Marshal(normalizeSettingInt64List(settings.ImageForceURLResponseAccountIDs))
 	if err != nil {
@@ -800,6 +806,8 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 
 		imageUpstreamResponsePassthroughEnabled:    settings.ImageUpstreamResponsePassthroughEnabled,
 		imageUpstreamResponsePassthroughAccountIDs: normalizeSettingInt64List(settings.ImageUpstreamResponsePassthroughAccountIDs),
+		mediaResultTransferEnabled:                 settings.MediaResultTransferEnabled,
+		mediaResultTransferGroupIDs:                normalizeSettingInt64List(settings.MediaResultTransferGroupIDs),
 
 		imageForceURLResponseEnabled:    settings.ImageForceURLResponseEnabled,
 		imageForceURLResponseAccountIDs: normalizeSettingInt64List(settings.ImageForceURLResponseAccountIDs),

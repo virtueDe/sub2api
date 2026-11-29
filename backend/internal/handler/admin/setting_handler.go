@@ -358,6 +358,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ImageURLResponseB64AccountIDs:                          settings.ImageURLResponseB64AccountIDs,
 		ImageUpstreamResponsePassthroughEnabled:                settings.ImageUpstreamResponsePassthroughEnabled,
 		ImageUpstreamResponsePassthroughAccountIDs:             settings.ImageUpstreamResponsePassthroughAccountIDs,
+		MediaResultTransferEnabled:                             settings.MediaResultTransferEnabled,
+		MediaResultTransferGroupIDs:                            settings.MediaResultTransferGroupIDs,
 		ImageForceURLResponseEnabled:                           settings.ImageForceURLResponseEnabled,
 		ImageForceURLResponseAccountIDs:                        settings.ImageForceURLResponseAccountIDs,
 		ImageDiagnosticEnabled:                                 settings.ImageDiagnosticEnabled,

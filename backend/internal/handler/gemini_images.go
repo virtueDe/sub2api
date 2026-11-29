@@ -134,7 +134,7 @@ func (h *GatewayHandler) GeminiImages(c *gin.Context) {
 	// Native child responses already supplied these images to the shared capture.
 	// Avoid observing the public envelope a second time, preserving even identical outputs.
 	finishCapture()
-	c.Data(http.StatusOK, "application/json", imageResponse)
+	h.openAIGatewayService.WriteGeneratedImageResponse(c, http.StatusOK, "application/json", imageResponse)
 }
 
 func readImageRequestBody(c *gin.Context) ([]byte, error) {
@@ -255,11 +255,14 @@ func geminiAspectRatio(req *service.OpenAIImagesRequest) string {
 	}
 }
 
+type geminiCompatibilityImageKey struct{}
+
 func (h *GatewayHandler) forwardGeminiImage(c *gin.Context, ctx context.Context, model string, body []byte) (int, []byte) {
 	recorder := httptest.NewRecorder()
 	child, _ := gin.CreateTestContext(recorder)
 	child.Keys = c.Keys
 	child.Request = c.Request.Clone(ctx)
+	child.Request = child.Request.WithContext(context.WithValue(child.Request.Context(), geminiCompatibilityImageKey{}, true))
 	child.Request.Body = io.NopCloser(bytes.NewReader(body))
 	child.Request.URL.Path = "/v1beta/models/" + model + ":generateContent"
 	child.Params = gin.Params{{Key: "modelAction", Value: "/" + model + ":generateContent"}}

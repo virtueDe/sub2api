@@ -864,7 +864,8 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	if err != nil {
 		return nil, err
 	}
-	if endpoint == GrokMediaEndpointImagesGenerations || endpoint == GrokMediaEndpointImagesEdits {
+	isImage := endpoint == GrokMediaEndpointImagesGenerations || endpoint == GrokMediaEndpointImagesEdits
+	if isImage {
 		if countOpenAIResponseImageOutputsFromJSONBytes(respBody) <= 0 {
 			setOpsUpstreamError(c, http.StatusBadGateway, "xAI upstream returned no image output", truncateString(string(respBody), 512))
 			return nil, &UpstreamFailoverError{
@@ -874,17 +875,29 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			}
 		}
 	}
-	if endpoint == GrokMediaEndpointVideoStatus {
-		respBody = rewriteGrokMediaVideoContentURLs(
-			respBody,
-			requestID,
-			grokMediaContentProxyURL(c, requestID),
-		)
+	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
+	var transferErr error
+	if !isImage {
+		var storedURL string
+		respBody, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, respBody, firstNonEmpty(usage.ResponseID, requestID))
+		if storedURL != "" {
+			resp.Header.Del("Content-Length")
+		}
+		if transferErr == nil && endpoint == GrokMediaEndpointVideoStatus {
+			respBody = rewriteGrokMediaVideoContentURLs(respBody, requestID, firstNonEmpty(storedURL, grokMediaContentProxyURL(c, requestID)))
+		}
 	}
 	writeTiming := imagetiming.Start(ctx, "response_write")
-	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
+	if transferErr != nil {
+		logger.FromContext(ctx).Warn("media_result_transfer.grok_video_failed", zap.Error(transferErr))
+		writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+	} else if isImage && s.transferSyncImages(c) {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		s.WriteGeneratedImageResponse(c, resp.StatusCode, "application/json", respBody)
+	} else {
+		writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
+	}
 	writeTiming.End(nil, zap.Int("body_bytes", len(respBody)))
-	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
 	resultModel := requestModel
 	resultBillingModel := requestModel
 	if endpoint == GrokMediaEndpointVideoStatus {
@@ -979,6 +992,23 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return &OpenAIForwardResult{ResponseID: strings.TrimSpace(requestID), VideoFailed: true}, fmt.Errorf("grok video task is %s", status)
 	}
 
+	if _, capturingContent := c.Get(videoTransferCaptureKey); !capturingContent {
+		_, storedURL, transferErr := s.transferVideoResult(c, account, GrokMediaEndpointVideoStatus, statusBody, requestID)
+		if transferErr != nil || storedURL != "" {
+			result := &OpenAIForwardResult{ResponseID: requestID}
+			if billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID); billed != nil {
+				result = billed
+			}
+			if transferErr != nil {
+				logger.FromContext(ctx).Warn("media_result_transfer.grok_video_content_failed", zap.Error(transferErr))
+				writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
+			} else {
+				c.Header("Cache-Control", "private, no-store")
+				c.Redirect(http.StatusTemporaryRedirect, storedURL)
+			}
+			return result, nil
+		}
+	}
 	contentURL, err := grokMediaSignedVideoContentURL(statusBody, requestID)
 	if err != nil {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -1537,6 +1567,13 @@ func writeGrokMediaResponse(c *gin.Context, resp *http.Response, body []byte, fi
 func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	if c == nil || resp == nil || resp.Body == nil {
 		return fmt.Errorf("grok media content response is incomplete")
+	}
+
+	if value, ok := c.Get(videoTransferCaptureKey); ok {
+		content := value.(*generatedVideoContent)
+		var err error
+		content.data, content.contentType, err = readGeneratedVideo(c.Request.Context(), resp)
+		return err
 	}
 
 	for _, name := range []string{

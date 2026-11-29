@@ -253,6 +253,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 
 		SettingKeyImageUpstreamResponsePassthroughEnabled:    "false",
 		SettingKeyImageUpstreamResponsePassthroughAccountIDs: "[]",
+		SettingKeyMediaResultTransferEnabled:                 "false",
+		SettingKeyMediaResultTransferGroupIDs:                "[]",
 		SettingKeyImageForceURLResponseEnabled:               "false",
 		SettingKeyImageForceURLResponseAccountIDs:            "[]",
 		SettingKeyImageDiagnosticEnabled:                     "false",
@@ -899,6 +901,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.ImageURLResponseB64AccountIDs = parseSettingInt64List(settings[SettingKeyImageURLResponseB64AccountIDs])
 	result.ImageUpstreamResponsePassthroughEnabled = settings[SettingKeyImageUpstreamResponsePassthroughEnabled] == "true"
 	result.ImageUpstreamResponsePassthroughAccountIDs = parseSettingInt64List(settings[SettingKeyImageUpstreamResponsePassthroughAccountIDs])
+	result.MediaResultTransferEnabled = settings[SettingKeyMediaResultTransferEnabled] == "true"
+	result.MediaResultTransferGroupIDs = parseSettingInt64List(settings[SettingKeyMediaResultTransferGroupIDs])
 	result.ImageForceURLResponseEnabled = settings[SettingKeyImageForceURLResponseEnabled] == "true"
 	result.ImageForceURLResponseAccountIDs = parseSettingInt64List(settings[SettingKeyImageForceURLResponseAccountIDs])
 	result.ImageDiagnosticEnabled = settings[SettingKeyImageDiagnosticEnabled] == "true"
