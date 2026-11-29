@@ -120,7 +120,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 
-	defer beginImageGenerationCapture(c, body)()
+	switch {
+	case c.GetBool(service.VideoUnifiedContextKey) && endpoint.IsGenerationRequest():
+		// ProviderVideos already captured the original request.
+	case isGrokVideoCreateEndpoint(endpoint), endpoint.IsVideoLookupRequest():
+		c.Request = c.Request.WithContext(service.WithVideoDiagnosticCapture(c.Request.Context(), apiKey.UserID, c.GetHeader("Content-Type"), body))
+	default:
+		defer beginImageGenerationCapture(c, body)()
+	}
 	contentType := c.GetHeader("Content-Type")
 	unifiedCreate := c.GetBool(service.VideoUnifiedContextKey) && endpoint.IsGenerationRequest()
 	if !unifiedCreate && (endpoint == service.SeedanceEndpointCreate || endpoint.IsProviderVideoCreate()) {
@@ -194,6 +201,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				return
 			}
 			c.Set(service.VideoPendingContextKey, pending)
+			service.RestoreVideoDiagnosticSnapshot(c.Request.Context(), pending.Diagnostic)
+		} else if service.HasVideoDiagnosticCapture(c.Request.Context()) {
+			pending, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(c.Request.Context(), requestID, subject.UserID, apiKey.ID)
+			if loadErr != nil {
+				reqLog.Warn("grok_media.video_diagnostic_load_failed", zap.Error(loadErr))
+			} else if pending != nil {
+				service.RestoreVideoDiagnosticSnapshot(c.Request.Context(), pending.Diagnostic)
+			}
 		}
 		if endpoint.IsSeedance() && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 			boundPlatform, lookupErr := h.gatewayService.BoundVideoAccountPlatform(c.Request.Context(), boundLookupAccountID)
@@ -630,6 +645,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				VideoDurationSeconds:     result.VideoDurationSeconds,
 				OriginalModel:            clientRequestedModel(c, requestModel),
 				VideoBillingSettlementID: videoBillingSettlementID,
+				Diagnostic:               service.VideoDiagnosticSnapshot(requestCtx, subject.UserID),
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
 				CreatedAt: videoCreateStartedAt,
 			}
@@ -682,6 +698,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		if !c.GetBool("video_download") {
 			h.gatewayService.FlushVideoResponse(c)
+		}
+		if endpoint.IsVideoLookupRequest() && result.VideoFailed && c.Writer.Status() < 400 && service.HasVideoDiagnosticCapture(requestCtx) {
+			service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+				ErrType:        "upstream_error",
+				Code:           "video_generation_failed",
+				Message:        "Video generation ended without a result",
+				IntendedStatus: http.StatusUnprocessableEntity,
+				RequestScoped:  true,
+				NonStream:      true,
+			})
 		}
 		reqLog.Debug("grok_media.request_completed",
 			zap.Int64("account_id", account.ID),

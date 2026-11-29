@@ -14,7 +14,17 @@
         <h3 class="font-medium text-gray-700 dark:text-dark-200">{{ t('usage.imageDetail.requestParams') }}</h3>
         <pre class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-900">{{ JSON.stringify(detail.request_params, null, 2) }}</pre>
       </div>
-      <div>
+      <div v-if="isVideo">
+        <h3 class="font-medium text-gray-700 dark:text-dark-200">{{ t('usage.imageDetail.videos') }}</h3>
+        <ul v-if="videos.length" class="mt-2 space-y-2">
+          <li v-for="link in videos" :key="link" class="break-all">
+            <a v-if="publicMediaURL(link)" :href="link" target="_blank" rel="noopener noreferrer" class="text-primary-600 hover:underline dark:text-primary-400">{{ link }}</a>
+            <code v-else>{{ link }}</code>
+          </li>
+        </ul>
+        <p v-else class="mt-2 text-gray-500 dark:text-dark-400">{{ t('usage.imageDetail.noVideos') }}</p>
+      </div>
+      <div v-else>
         <h3 class="font-medium text-gray-700 dark:text-dark-200">{{ t('usage.imageDetail.images') }}</h3>
         <p v-if="!detail.images?.length" class="mt-2 text-gray-500 dark:text-dark-400">{{ t('usage.imageDetail.noImages') }}</p>
         <div v-else class="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -33,12 +43,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { GeneratedImage, ImageGenerationDetail } from '@/types'
 
-const props = defineProps<{ detail?: ImageGenerationDetail | null }>()
+const props = defineProps<{ detail?: ImageGenerationDetail | null; endpoint?: string | null }>()
 const { t } = useI18n()
+const videoResults = computed(() => props.detail?.images?.filter(item => item.mime_type?.startsWith('video/')) ?? [])
+const isVideo = computed(() => videoResults.value.length > 0 ||
+  /(?:^|\/)(?:videos|contents\/generations\/tasks|services\/aigc\/(?:image2video|video-generation)|api\/v1\/tasks)(?:\/|$)/.test(props.endpoint ?? ''))
+const videos = computed(() => videoResults.value.map(item => item.url ?? '')
+  .filter(link => publicMediaURL(link) || /^\/(?:v1\/)?videos\/[^/?#\\]+\/content$/.test(link)))
 const failedImages = ref(new Set<number>())
 watch(() => props.detail, () => { failedImages.value = new Set() })
 
@@ -51,11 +66,15 @@ function imageSource(image: GeneratedImage): string {
     const mime = /^image\/(png|jpeg|webp|gif)$/.test(image.mime_type || '') ? image.mime_type : 'image/png'
     return `data:${mime};base64,${image.b64_json}`
   }
-  if (image.url) {
-    try {
-      const url = new URL(image.url)
-      if (url.protocol === 'https:' || url.protocol === 'http:') return image.url
-    } catch { /* An unavailable image is displayed explicitly below. */ }
+  return publicMediaURL(image.url ?? '')
+}
+
+function publicMediaURL(value: string): string {
+  try {
+    const url = new URL(value)
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return value
+  } catch {
+    return ''
   }
   return ''
 }

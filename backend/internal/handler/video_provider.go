@@ -74,6 +74,9 @@ func (h *OpenAIGatewayHandler) ProviderVideos(c *gin.Context) {
 		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
+	if key, ok := middleware.GetAPIKeyFromContext(c); ok {
+		c.Request = c.Request.WithContext(service.WithVideoDiagnosticCapture(c.Request.Context(), key.UserID, c.GetHeader("Content-Type"), body))
+	}
 	endpoint, prepared, contentType, err := service.PrepareVideoAPIRequest(c, videoGroupPlatform(c), body)
 	if err != nil {
 		h.errorResponse(c, 400, "invalid_request_error", err.Error())

@@ -344,15 +344,17 @@ export default {
   // Usage
   usage: {
     imageDetail: {
-      metadataOnly: '此记录仅保存排障信息，不包含图片二进制；图片链接可能已失效。',
-      truncated: '部分内容超过采集上限，已省略；这不表示图片生成失败。',
-      title: '生图记录详情',
+      metadataOnly: '此记录仅保存排障元数据，结果链接可能已失效。',
+      truncated: '部分内容超过采集上限，已省略。',
+      title: '图片与视频生成详情',
       action: '详情',
       prompt: '提示词',
       requestParams: '请求参数',
       images: '生成后的图片',
       noImages: '未生成图片',
-      notRecorded: '该历史记录未保存生图详情。',
+      videos: '视频结果链接',
+      noVideos: '未记录视频结果链接。',
+      notRecorded: '该历史记录未保存生成详情。',
       partial: '失败前生成的部分图片',
       imageUnavailable: '图片无法加载，原链接可能已失效。',
       imageAlt: '生成图片 {index}',

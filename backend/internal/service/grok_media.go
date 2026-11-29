@@ -378,13 +378,14 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	Model                    string `json:"model"`
-	BillingModel             string `json:"billing_model,omitempty"`
-	UpstreamModel            string `json:"upstream_model,omitempty"`
-	VideoResolution          string `json:"video_resolution,omitempty"`
-	VideoDurationSeconds     int    `json:"video_duration_seconds,omitempty"`
-	OriginalModel            string `json:"original_model,omitempty"`
-	VideoBillingSettlementID string `json:"video_billing_settlement_id,omitempty"`
+	Model                    string          `json:"model"`
+	BillingModel             string          `json:"billing_model,omitempty"`
+	UpstreamModel            string          `json:"upstream_model,omitempty"`
+	VideoResolution          string          `json:"video_resolution,omitempty"`
+	VideoDurationSeconds     int             `json:"video_duration_seconds,omitempty"`
+	OriginalModel            string          `json:"original_model,omitempty"`
+	VideoBillingSettlementID string          `json:"video_billing_settlement_id,omitempty"`
+	Diagnostic               json.RawMessage `json:"diagnostic,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),
@@ -895,6 +896,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		s.WriteGeneratedImageResponse(c, resp.StatusCode, "application/json", respBody)
 	} else {
+		if !isImage {
+			ObserveVideoDiagnosticResponse(c.Request.Context(), respBody)
+		}
 		writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 	}
 	writeTiming.End(nil, zap.Int("body_bytes", len(respBody)))
@@ -1003,6 +1007,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 				logger.FromContext(ctx).Warn("media_result_transfer.grok_video_content_failed", zap.Error(transferErr))
 				writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
 			} else {
+				observeVideoDiagnosticLink(c.Request.Context(), storedURL)
 				c.Header("Cache-Control", "private, no-store")
 				c.Redirect(http.StatusTemporaryRedirect, storedURL)
 			}
@@ -1075,6 +1080,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		Duration:        time.Since(startTime),
 	}
 	if billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID); billed != nil {
+		observeVideoDiagnosticLink(c.Request.Context(), grokMediaContentProxyURL(c, requestID))
 		result.ResponseID = firstNonEmpty(billed.ResponseID, strings.TrimSpace(requestID))
 		result.Model = billed.Model
 		result.BillingModel = billed.BillingModel

@@ -8,7 +8,7 @@
         <div>{{ t('usage.time') }}<p class="mt-1">{{ formatDateTime(record.created_at) }}</p></div>
         <div>{{ t('admin.ops.errorDetail.requestType') }}<p class="mt-1">{{ t(requestTypeLabelKey(resolveUsageRequestType(record))) }}</p></div>
       </div>
-      <ImageGenerationDetail :detail="record.image_generation" />
+      <ImageGenerationDetail :detail="record.image_generation" :endpoint="record.inbound_endpoint" />
     </div>
   </BaseDialog>
 </template>

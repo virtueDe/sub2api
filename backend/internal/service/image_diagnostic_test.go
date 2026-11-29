@@ -162,6 +162,41 @@ func TestImageDiagnosticCaptureBoundsAndStreaming(t *testing.T) {
 	require.Empty(t, bounded.Prompt)
 }
 
+func TestVideoDiagnosticRestoresOnlyOptedInSnapshots(t *testing.T) {
+	settings := NewSettingService(&imageDiagnosticRepo{values: map[string]string{
+		SettingKeyImageDiagnosticEnabled: "true",
+		SettingKeyImageDiagnosticUserIDs: "[7]",
+	}}, &config.Config{})
+	ctx := WithImageDiagnosticSettings(context.Background(), settings)
+	body := []byte(`{"input":{"prompt":"waves data:video/mp4;base64,AAAA","img_url":"hidden-binary"},"parameters":{"duration":8,"resolution":"720p","api_key":"hidden-secret"}}`)
+	create := WithVideoDiagnosticCapture(ctx, 7, "application/json", body)
+	require.Nil(t, ImageGenerationCaptureFromContext(create), "video must not activate image billing")
+	snapshot := VideoDiagnosticSnapshot(create, 7)
+	require.NotEmpty(t, snapshot)
+	require.Empty(t, VideoDiagnosticSnapshot(create, 8))
+	require.NotContains(t, string(snapshot), "hidden")
+	require.NotContains(t, string(snapshot), "AAAA")
+
+	response := []byte(`{"status":"done","video":{"url":"/v1/videos/request-1/content","base64":"hidden-output"},"metadata":{"video_url":"https://example.test/result.mp4"},"videos":[{"url":"https://example.test/result.mp4"},{"url":"javascript:alert(1)"}]}`)
+	lookup := WithVideoDiagnosticCapture(ctx, 7, "", nil)
+	RestoreVideoDiagnosticSnapshot(lookup, snapshot)
+	ObserveVideoDiagnosticResponse(lookup, response)
+	detail := ImageGenerationDetailFromContext(lookup)
+	require.Equal(t, "waves [MEDIA_DATA_OMITTED]", detail.Prompt)
+	require.Equal(t, map[string]any{"duration": float64(8), "resolution": "720p"}, detail.RequestParams["parameters"])
+	require.Equal(t, []GeneratedImage{
+		{URL: "https://example.test/result.mp4", MimeType: "video/mp4"},
+		{URL: "/v1/videos/request-1/content", MimeType: "video/mp4"},
+	}, detail.Images)
+	require.NotContains(t, ImageGenerationDetailJSONForUser(detail, 7), "hidden-output")
+
+	for _, off := range []context.Context{WithVideoDiagnosticCapture(ctx, 8, "", nil), WithVideoDiagnosticCapture(context.Background(), 7, "", nil)} {
+		RestoreVideoDiagnosticSnapshot(off, snapshot)
+		ObserveVideoDiagnosticResponse(off, response)
+		require.Nil(t, ImageGenerationDetailFromContext(off))
+	}
+}
+
 func TestImageDiagnosticCaptureConcurrentSnapshots(t *testing.T) {
 	c := newAuthorizedImageCapture(7, "application/json", []byte(`{"prompt":"cat"}`))
 	var wg sync.WaitGroup

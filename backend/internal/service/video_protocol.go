@@ -386,6 +386,12 @@ func (s *OpenAIGatewayService) writeProviderVideoResponse(c *gin.Context, resp *
 			data, _ = sjson.SetBytes(data, "url", storedURL)
 		}
 	}
+	if transferErr == nil && resp.StatusCode < 300 {
+		ObserveVideoDiagnosticResponse(c.Request.Context(), data)
+		if result.VideoCount > 0 && endpoint.VideoProvider() == PlatformSora && !c.GetBool(VideoUnifiedContextKey) {
+			observeVideoDiagnosticLink(c.Request.Context(), "/v1/videos/"+PublicVideoTaskID(result.ResponseID)+"/content")
+		}
+	}
 	if c.GetBool(VideoCaptureResponseContextKey) {
 		c.Set(videoCapturedResponseKey, capturedVideoResponse{response: resp, body: data, storedURL: storedURL})
 		return
