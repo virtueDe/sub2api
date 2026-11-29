@@ -104,7 +104,8 @@ func reserveVideoBilling(
 			release := !outcome.accepted && !outcome.dispatchFailed && (!outcome.dispatched || outcome.rejected && outcome.uncertainAttempts == 0)
 			outcome.mu.Unlock()
 			if release {
-				releaseVideoBillingReservation(context.WithoutCancel(ctx), outcome.repo, outcome.cache, outcome.cfg, outcome.ref, outcome.userID, outcome.groupID)
+				// The helper logs failures and journals releases that need retrying.
+				_ = releaseVideoBillingReservation(context.WithoutCancel(ctx), outcome.repo, outcome.cache, outcome.cfg, outcome.ref, outcome.userID, outcome.groupID)
 			}
 		})
 	}, nil

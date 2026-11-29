@@ -52,7 +52,7 @@ func TestDashboardBatchUsageVerifiesOwnershipBeforeEveryCacheRead(t *testing.T) 
 			ownership := &batchUsageOwnershipRepo{}
 			ownership.allowed.Store(true)
 			keys := service.NewAPIKeyService(ownership, nil, nil, nil, nil, nil, nil)
-			h := NewUsageHandler(usage, keys, nil, nil)
+			h := NewUsageHandler(usage, keys, nil, nil, nil)
 			router := gin.New()
 			router.Use(func(c *gin.Context) {
 				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
