@@ -298,6 +298,8 @@ type OpenAIForwardResult struct {
 	VideoFailed              bool
 	VideoBillingSettlementID string
 	VideoResolution          string
+	// RequestedVideoResolution comes from the create snapshot, including an omitted resolution.
+	RequestedVideoResolution *string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。

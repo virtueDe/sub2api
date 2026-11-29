@@ -599,10 +599,20 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 	case InflightEstimateVideo, InflightEstimateTokenVideo:
 		videoPriced = perRequestMode
-		if resolved != nil && resolved.Mode == BillingModeVideo {
-			cost = maxPerRequestPrice(resolved) * float64(units) * float64(max(1, req.VideoDurationSeconds)) * videoRate
-		} else if perRequestMode {
-			cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
+		if perRequestMode {
+			resolution := strings.TrimSpace(req.VideoResolution)
+			unitPrice := resolved.DefaultPerRequestPrice
+			if resolution == "" {
+				// A route or the upstream may still choose the resolution.
+				unitPrice = maxPerRequestPrice(resolved)
+			} else if tierPrice, matched := lookupRequestTierPrice(resolved, resolution); matched {
+				unitPrice = tierPrice
+			}
+			billableUnits := float64(units)
+			if resolved.Mode == BillingModeVideo {
+				billableUnits *= float64(max(1, req.VideoDurationSeconds))
+			}
+			cost = unitPrice * billableUnits * videoRate
 		} else if req.Kind == InflightEstimateTokenVideo {
 			cost = tokenCost()
 		}

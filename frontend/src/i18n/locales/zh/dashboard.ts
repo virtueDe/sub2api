@@ -409,6 +409,8 @@ export default {
 	  modelVariant: '疑似版本变体',
 	  modelMismatch: '模型不一致',
     reasoningEffort: '推理强度',
+    reasoningEffortOrResolution: '推理强度 / 分辨率',
+    actualRequestModel: '实际请求模型',
     requestedReasoningEffort: '请求推理强度',
     endpoint: '端点',
     endpointDistribution: '端点分布',

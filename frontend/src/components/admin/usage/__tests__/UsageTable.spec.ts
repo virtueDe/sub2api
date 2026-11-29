@@ -106,6 +106,7 @@ const DataTableStub = {
     <div>
       <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
         <slot name="cell-model" :row="row" :value="row.model" />
+        <slot name="cell-upstream_model" :row="row" />
         <slot name="cell-reasoning_effort" :row="row" :value="row.reasoning_effort" />
         <slot name="cell-billing_mode" :row="row" />
         <slot name="cell-tokens" :row="row" />
@@ -554,6 +555,44 @@ describe('admin UsageTable tooltip', () => {
     const text = wrapper.text()
     expect(text).toContain('gpt-5.5')
     expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
+  })
+
+  it('shows the requested video resolution and the model sent upstream', () => {
+    const video = {
+      ...baseImageRow,
+      request_id: 'mapped-video',
+      model: 'seedance2.0',
+      video_count: 1,
+      video_resolution: '720p',
+      upstream_model: 'sdtj-2.0-720p',
+      upstream_response_model: 'vendor-response-model',
+      reasoning_effort: 'high',
+      upstream_reasoning_effort: 'max',
+    }
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          video,
+          { ...video, request_id: 'unmapped-video', upstream_model: video.model, video_resolution: null },
+          { ...video, request_id: 'text-request', video_count: 0 },
+        ],
+        loading: false,
+        columns: [
+          { key: 'upstream_model', label: 'Actual Request Model' },
+          { key: 'reasoning_effort', label: 'Reasoning Effort / Resolution' },
+        ],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Teleport: true } },
+    })
+    const [mapped, unmapped, text] = wrapper.findAll('[data-testid="upstream-model-cell"]')
+    expect(mapped.text()).toBe('sdtj-2.0-720p')
+    expect(unmapped.text()).toBe('-')
+    expect(text.text()).toBe('-')
+    const [resolution, omitted, effort] = wrapper.findAll('[data-testid="reasoning-effort-cell"]')
+    expect(resolution.text()).toBe('720p')
+    expect(omitted.text()).toBe('-')
+    expect(effort.text()).toContain('High')
+    expect(effort.text()).toContain('Max')
   })
 
   it('shows requested and forwarded reasoning effort separately when they differ', () => {

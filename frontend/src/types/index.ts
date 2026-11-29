@@ -1890,6 +1890,8 @@ export interface UsageLog {
   response_model?: string | null
   service_tier?: string | null
   reasoning_effort?: string | null
+  video_count?: number
+  video_resolution?: string | null
   inbound_endpoint?: string | null
   upstream_endpoint?: string | null
 

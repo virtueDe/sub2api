@@ -103,8 +103,17 @@
           </div>
         </template>
 
+        <template #cell-upstream_model="{ row }">
+          <span data-testid="upstream-model-cell" class="break-all text-sm text-gray-900 dark:text-white">
+            {{ row.video_count && row.upstream_model !== row.model ? row.upstream_model?.trim() || '-' : '-' }}
+          </span>
+        </template>
+
         <template #cell-reasoning_effort="{ row }">
-          <div v-if="hasReasoningEffortMapping(row)" data-testid="reasoning-effort-cell" class="space-y-0.5 text-xs">
+          <span v-if="row.video_count" data-testid="reasoning-effort-cell" class="text-sm text-gray-900 dark:text-white">
+            {{ row.video_resolution?.trim() || '-' }}
+          </span>
+          <div v-else-if="hasReasoningEffortMapping(row)" data-testid="reasoning-effort-cell" class="space-y-0.5 text-xs">
             <div class="font-medium text-gray-900 dark:text-white">
               {{ formatReasoningEffort(row.reasoning_effort) }}
             </div>

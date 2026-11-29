@@ -404,6 +404,8 @@ export default {
 	  modelVariant: 'Possible version variant',
 	  modelMismatch: 'Different model',
     reasoningEffort: 'Reasoning Effort',
+    reasoningEffortOrResolution: 'Reasoning Effort / Resolution',
+    actualRequestModel: 'Actual Request Model',
     requestedReasoningEffort: 'Requested reasoning effort',
     endpoint: 'Endpoint',
     endpointDistribution: 'Endpoint Distribution',

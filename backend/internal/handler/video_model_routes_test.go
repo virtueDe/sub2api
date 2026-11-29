@@ -38,9 +38,16 @@ func testVideoModelRoutesSelectAccountAndBillSnapshot(t *testing.T, resolutionFi
 	billing := &service.BillingService{}
 	h.gatewayService = service.NewOpenAIGatewayService(repo, logs, nil, nil, nil, nil, bindings, h.cfg, nil, service.NewConcurrencyService(slots), billing, nil, nil, upstream,
 		&service.DeferredService{}, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
+	statusResolution, settledCost := "1080p", 0.5
+	if !strings.Contains(resolutionFields, "metadata") {
+		statusResolution, settledCost = "720p", 0.1
+	}
 	upstream.call = func(req *http.Request, accountID int64) (*http.Response, error) {
 		require.Equal(t, int64(2), accountID, "must skip the higher-priority account without 1080p support")
 		body := `{"output":{"task_id":"job-1","task_status":"SUCCEEDED"}}`
+		if statusResolution != "1080p" {
+			body = `{"output":{"task_id":"job-1","task_status":"SUCCEEDED"},"usage":{"SR":"720p"}}`
+		}
 		if req.Method == http.MethodPost {
 			payload, err := io.ReadAll(req.Body)
 			require.NoError(t, err)
@@ -84,10 +91,12 @@ func testVideoModelRoutesSelectAccountAndBillSnapshot(t *testing.T, resolutionFi
 		h.ProviderVideos(c)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, "sd-video", gjson.Get(w.Body.String(), "model").String())
-		require.Equal(t, "1080p", gjson.Get(w.Body.String(), "resolution").String())
+		require.Equal(t, statusResolution, gjson.Get(w.Body.String(), "resolution").String())
 		slots.assertReleased(t)
 	}
 	require.Len(t, logs.logs, 1)
 	require.Equal(t, "sd-video", logs.logs[0].Model)
-	require.InDelta(t, 0.5, logs.logs[0].ActualCost, 1e-12)
+	require.Equal(t, "1080p", *logs.logs[0].VideoResolution)
+	require.Equal(t, "private-1080p", *logs.logs[0].UpstreamModel)
+	require.InDelta(t, settledCost, logs.logs[0].ActualCost, 1e-12)
 }

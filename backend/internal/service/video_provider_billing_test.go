@@ -79,6 +79,56 @@ func TestPassthroughPerSecondRequiresExplicitResolution(t *testing.T) {
 	require.NoError(t, s.ValidateVideoAPIPassthroughPricing(context.Background(), key, a, GrokMediaRequestInfo{Model: "video", DurationSeconds: 8, Resolution: "720p"}))
 }
 
+func TestProviderVideoReservationMatchesResolutionTariff(t *testing.T) {
+	price480, price720, price1080, price4K := 0.35, 0.50, 1.00, 2.10
+	defaultPrice, freePrice := 0.80, 0.0
+	for _, mode := range []BillingMode{BillingModeVideo, BillingModePerRequest} {
+		t.Run(string(mode), func(t *testing.T) {
+			group := &Group{ID: 1, Platform: PlatformKling, RateMultiplier: 1,
+				ModelPricing: []ChannelModelPricing{{
+					Models: []string{"seedance2.0"}, BillingMode: mode, PerRequestPrice: &defaultPrice,
+					Intervals: []PricingInterval{
+						{TierLabel: "480p", PerRequestPrice: &price480},
+						{TierLabel: "720p", PerRequestPrice: &price720},
+						{TierLabel: "1080p", PerRequestPrice: &price1080},
+						{TierLabel: "2160p", PerRequestPrice: &price4K},
+						{TierLabel: "540p", PerRequestPrice: &freePrice},
+					},
+				}}}
+			key := &APIKey{User: &User{ID: 1}, Group: group, GroupID: &group.ID}
+			billing := &BillingService{}
+			svc := &OpenAIGatewayService{resolver: NewModelPricingResolver(nil, billing), billingService: billing}
+			for _, tt := range []struct {
+				resolution string
+				unitPrice  float64
+			}{
+				{"480p", price480}, {"720p", price720}, {"1080p", price1080}, {"2160p", price4K},
+				{"hd", price720}, {"540p", freePrice}, {"1440p", defaultPrice},
+			} {
+				t.Run(tt.resolution, func(t *testing.T) {
+					ctx := context.Background()
+					const model, duration = "seedance2.0", 5
+					want := tt.unitPrice
+					if mode == BillingModeVideo {
+						want *= duration
+					}
+					estimate, priced := svc.EstimateInflightReservation(ctx, key, InflightEstimateRequest{
+						Model: model, Kind: InflightEstimateVideo, VideoResolution: tt.resolution, VideoDurationSeconds: duration,
+					})
+					require.True(t, priced)
+					require.InDelta(t, want, estimate, 1e-12)
+
+					result := &OpenAIForwardResult{ResponseID: "kling:passthrough:task", Model: model,
+						VideoCount: 1, VideoDurationSeconds: duration, VideoResolution: tt.resolution}
+					cost, err := svc.calculateOpenAIRecordUsageCost(ctx, result, key, []string{model}, 1, 1, 1, 1, UsageTokens{}, "", nil, false, time.Now())
+					require.NoError(t, err)
+					require.InDelta(t, cost.ActualCost, estimate, 1e-12)
+				})
+			}
+		})
+	}
+}
+
 func TestProviderVideoPerRequestReservationUsesVideoMultiplier(t *testing.T) {
 	for _, kind := range []InflightEstimateKind{InflightEstimateVideo, InflightEstimateTokenVideo} {
 		for _, textRate := range []float64{0, 9} {

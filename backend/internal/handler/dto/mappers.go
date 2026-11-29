@@ -745,6 +745,8 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		ImageGeneration:           l.ImageGeneration,
 		HasImageGeneration:        l.HasImageGeneration,
 		MediaType:                 l.MediaType,
+		VideoCount:                l.VideoCount,
+		VideoResolution:           l.VideoResolution,
 		UserAgent:                 l.UserAgent,
 		IPAddress:                 l.IPAddress,
 		SessionID:                 l.SessionID,

@@ -100,6 +100,7 @@ func prepareProviderVideoBilling(ctx context.Context, h *OpenAIGatewayHandler, k
 	merged.Model, merged.BillingModel = pending.Model, firstNonEmptyString(pending.BillingModel, pending.Model)
 	merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)
 	merged.ResponseID = taskID
+	merged.RequestedVideoResolution = &pending.VideoResolution
 	if merged.VideoDurationSeconds <= 0 {
 		merged.VideoDurationSeconds = pending.VideoDurationSeconds
 	}
