@@ -295,7 +295,7 @@ func (s *OpenAIGatewayService) handleCodexDirectImagesNonStreamingResponse(resp 
 	}
 	conversionTiming.End(nil)
 	writeTiming := imagetiming.Start(c.Request.Context(), "response_write")
-	c.Data(resp.StatusCode, contentType, body)
+	s.WriteGeneratedImageResponse(c, resp.StatusCode, contentType, body)
 	writeTiming.End(nil, zap.Int("body_bytes", len(body)))
 	return usage, len(results), openAIResponsesImageResultSizes(results), nil
 }

@@ -19,6 +19,7 @@ func (s *OpenAIGatewayService) ForwardProviderVideoContent(ctx context.Context, 
 	statusContext, _ := gin.CreateTestContext(httptest.NewRecorder())
 	statusContext.Request = c.Request.Clone(ctx)
 	statusContext.Set(VideoCaptureResponseContextKey, true)
+	statusContext.Set("api_key", getAPIKeyFromContext(c))
 	var result *OpenAIForwardResult
 	var err error
 	if endpoint.IsVideoAPIPassthrough() {
@@ -38,6 +39,15 @@ func (s *OpenAIGatewayService) ForwardProviderVideoContent(ctx context.Context, 
 	response, ok := value.(capturedVideoResponse)
 	if !ok {
 		return nil, fmt.Errorf("video status response is invalid")
+	}
+	if response.response.StatusCode >= 300 {
+		writeGrokMediaResponse(c, response.response, response.body, s.responseHeaderFilter)
+		return result, nil
+	}
+	if response.storedURL != "" {
+		c.Header("Cache-Control", "private, no-store")
+		c.Redirect(http.StatusTemporaryRedirect, response.storedURL)
+		return result, nil
 	}
 	data := response.body
 	provider := endpoint.VideoProvider()

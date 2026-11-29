@@ -411,6 +411,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if !reflect.DeepEqual(before.ImageURLResponseB64AccountIDs, after.ImageURLResponseB64AccountIDs) {
 		changed = append(changed, "image_url_response_b64_account_ids")
 	}
+	if before.MediaResultTransferEnabled != after.MediaResultTransferEnabled {
+		changed = append(changed, "media_result_transfer_enabled")
+	}
+	if !reflect.DeepEqual(before.MediaResultTransferGroupIDs, after.MediaResultTransferGroupIDs) {
+		changed = append(changed, "media_result_transfer_group_ids")
+	}
 	if before.ImageUpstreamResponsePassthroughEnabled != after.ImageUpstreamResponsePassthroughEnabled {
 		changed = append(changed, "image_upstream_response_passthrough_enabled")
 	}

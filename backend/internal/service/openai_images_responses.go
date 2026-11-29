@@ -1417,7 +1417,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 	}
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	writeTiming := imagetiming.Start(c.Request.Context(), "response_write")
-	c.Data(resp.StatusCode, "application/json; charset=utf-8", responseBody)
+	s.WriteGeneratedImageResponse(c, resp.StatusCode, "application/json; charset=utf-8", responseBody)
 	writeTiming.End(nil, zap.Int("body_bytes", len(responseBody)))
 	return usage, len(results), openAIResponsesImageResultSizes(results), nil
 }
@@ -1479,6 +1479,20 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	processDataDone := false
 	writerSizeBeforeResponse := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
 
+	transfer := s.transferSyncImages(c)
+	writeCompleted := func(eventName string, payload []byte) error {
+		if transfer && !clientDisconnected {
+			var err error
+			payload, err = s.transferImageStreamEvent(c, payload)
+			if err != nil {
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(mediaResultTransferMessage))
+				return err
+			}
+		}
+		s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+		return nil
+	}
+
 	processData := func(dataBytes []byte) {
 		if processDataDone || processDataErr != nil {
 			return
@@ -1502,6 +1516,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 		}
 		switch gjson.GetBytes(dataBytes, "type").String() {
 		case "response.image_generation_call.partial_image":
+			if transfer {
+				return
+			}
 			b64 := strings.TrimSpace(gjson.GetBytes(dataBytes, "partial_image_b64").String())
 			if b64 == "" {
 				return
@@ -1595,7 +1612,13 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				}
 				payload := buildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, usageRaw)
 				emitted[key] = struct{}{}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+				if err := writeCompleted(eventName, payload); err != nil {
+					imageCount = len(finalResults)
+					imageOutputSizes = openAIResponsesImageResultSizes(finalResults)
+					processDataErr = err
+					processDataDone = true
+					return
+				}
 			}
 			imageCount = len(emitted)
 			imageOutputSizes = openAIResponsesImageResultSizes(finalResults)
@@ -1652,7 +1675,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				}
 				payload := buildOpenAIImagesStreamCompletedPayload(eventName, img, format, createdAt, nil)
 				emitted[key] = struct{}{}
-				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventName, payload)
+				if err := writeCompleted(eventName, payload); err != nil {
+					imageCount = len(finalResults)
+					imageOutputSizes = openAIResponsesImageResultSizes(finalResults)
+					return err
+				}
 			}
 			imageCount = len(emitted)
 			imageOutputSizes = openAIResponsesImageResultSizes(finalResults)

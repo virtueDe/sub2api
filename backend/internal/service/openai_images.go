@@ -1411,7 +1411,8 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	}
 	processTiming := imagetiming.Start(ctx, "response_process")
 	defer func() { processTiming.End(timingErr) }()
-	if s.settingService != nil && account != nil && parsed != nil && !parsed.upstreamResponsePassthrough &&
+	forceTransfer := s.transferSyncImages(c) || requiredMediaResultTransfer(c.Request.Context())
+	if !forceTransfer && s.settingService != nil && account != nil && parsed != nil && !parsed.upstreamResponsePassthrough &&
 		parsed.ResponseFormat == "url" &&
 		!parsed.forceURLResponse &&
 		s.settingService.IsImageURLResponseB64EnabledForAccount(ctx, account.ID) {
@@ -1429,7 +1430,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 		body = rewritten
 	}
 	backfillTiming := imagetiming.Start(ctx, "response_backfill")
-	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
+	if !forceTransfer {
+		body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
+	}
 	backfillTiming.End(nil)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := "application/json"
@@ -1440,7 +1443,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	}
 	processTiming.End(nil)
 	writeTiming := imagetiming.Start(ctx, "response_write")
-	c.Data(resp.StatusCode, contentType, body)
+	s.WriteGeneratedImageResponse(c, resp.StatusCode, contentType, body)
 	writeTiming.End(nil, zap.Int("body_bytes", len(body)))
 
 	parseTiming := imagetiming.Start(ctx, "usage_and_image_metadata_parse")
@@ -1510,6 +1513,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	// Keep raw passthrough frames until their delimiter so a rejected event is
 	// never completed downstream by the gateway's own error frame. These strings
 	// share storage with sseData and are bounded by the same SSE event limits.
+	transfer := s.transferSyncImages(c)
 	var pendingRawLines []string
 	discardRawEvent := func() {
 		clear(pendingRawLines)
@@ -1570,6 +1574,19 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		if direct == nil {
+			if transfer && !clientDisconnected {
+				if strings.HasSuffix(eventType, ".partial_image") {
+					return
+				}
+				var transferErr error
+				dataBytes, transferErr = s.transferImageStreamEvent(c, dataBytes)
+				if transferErr != nil {
+					streamErr = transferErr
+					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(mediaResultTransferMessage))
+					return
+				}
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventType, dataBytes)
+			}
 			return
 		}
 		if directUsage, ok := codexDirectImagesUsage(dataBytes); ok {
@@ -1590,7 +1607,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			eventType = strings.Replace(eventType, "image_generation.", "image_edit.", 1)
 			dataBytes, _ = sjson.SetBytes(dataBytes, "type", eventType)
 		}
-		if !direct.upstreamResponsePassthrough && direct.ResponseFormat == "url" {
+		if !transfer && !direct.upstreamResponsePassthrough && direct.ResponseFormat == "url" {
 			b64 := gjson.GetBytes(dataBytes, "b64_json").String()
 			format := gjson.GetBytes(dataBytes, "output_format").String()
 			if format == "" {
@@ -1603,6 +1620,18 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		if !clientDisconnected {
+			if transfer {
+				if strings.HasSuffix(eventType, ".partial_image") {
+					return
+				}
+				var transferErr error
+				dataBytes, transferErr = s.transferImageStreamEvent(c, dataBytes)
+				if transferErr != nil {
+					streamErr = transferErr
+					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(mediaResultTransferMessage))
+					return
+				}
+			}
 			if err := s.writeOpenAIImagesStreamEvent(c, flusher, eventType, dataBytes); err != nil {
 				clientDisconnected = true
 			} else {
@@ -1626,13 +1655,20 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		rawLine := string(line)
 		trimmedLine := strings.TrimRight(rawLine, "\r\n")
-		if !clientDisconnected && direct == nil {
+		if !clientDisconnected && direct == nil && !transfer {
 			pendingRawLines = append(pendingRawLines, rawLine)
 			if trimmedLine == "" {
 				flushRawEvent()
 			}
 		}
-		_, isData := extractOpenAISSEDataLine(trimmedLine)
+		data, isData := extractOpenAISSEDataLine(trimmedLine)
+		if transfer && direct == nil && isData && strings.TrimSpace(data) == "[DONE]" {
+			sseData.FlushEvent(processSSEData)
+			if streamErr == nil && imageCounter.Count() > 0 {
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "", []byte("[DONE]"))
+			}
+			return
+		}
 		_, isEvent := extractOpenAISSEEventLine(trimmedLine)
 		if isData || isEvent || strings.TrimSpace(trimmedLine) == "" {
 			sseData.AddEventLine(trimmedLine, processSSEData)
@@ -1683,6 +1719,21 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		mergeOpenAIUsage(&usage, body)
 		imageCounter.AddJSONResponse(body)
+		if transfer && !clientDisconnected && imageCounter.Count() > 0 {
+			eventType := "image_generation.completed"
+			if strings.Contains(c.Request.URL.Path, "/edits") {
+				eventType = "image_edit.completed"
+			}
+			for _, item := range gjson.GetBytes(body, "data").Array() {
+				payload, err := s.transferImageStreamEvent(c, []byte(item.Raw))
+				if err != nil {
+					streamErr = err
+					s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(mediaResultTransferMessage))
+					break
+				}
+				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, eventType, payload)
+			}
+		}
 		if imageCounter.Count() > 0 {
 			firstImageTiming.End(nil, zap.Bool("image_received", true), zap.Bool("json_fallback", true))
 		}

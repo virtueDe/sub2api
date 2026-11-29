@@ -478,7 +478,7 @@ func (s *OpenAIGatewayService) ForwardVideoProvider(ctx context.Context, c *gin.
 		parseVideoProviderCompletion(d.provider, data, result)
 	}
 	applyVideoPending(c, result)
-	writeProviderVideoResponse(c, resp, data, result, endpoint, s.responseHeaderFilter)
+	s.writeProviderVideoResponse(c, resp, data, result, endpoint, account)
 	return result, nil
 }
 

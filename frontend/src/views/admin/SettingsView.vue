@@ -4771,7 +4771,7 @@
                 <div class="flex items-center justify-between">
                   <div class="pr-4">
                     <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">URL 图片响应兼容模式</label>
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">图编辑请求中的网络图片会先转为 Base64 Data URL。同步请求默认返回 b64_json，仅在 response_format=url 时转存并返回 URL；异步请求转存到图片存储并返回 URL。开启上游图片响应直返的账号跳过输出格式转换和转存。</p>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">图编辑请求中的网络图片会先转为 Base64 Data URL。同步请求默认返回 b64_json，response_format=url 时转存并返回 URL。异步请求转存到图片存储并返回 URL。输出以生成结果转存和上游图片响应直返设置为准。</p>
                   </div>
                   <Toggle v-model="form.image_url_response_b64_enabled" />
                 </div>
@@ -4788,7 +4788,7 @@
                   <div class="pr-4">
                     <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">强制生图使用 URL 响应格式</label>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">对使用 response_format 的 Images 上游请求强制设置 response_format=url：未传时添加，b64_json 等其他值改为 url。同步、异步及图片编辑请求均生效，优先于 URL 图片响应兼容模式的 b64_json 设置。</p>
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">可与上游图片响应直返同时开启；异步结果是否转存仍由原有存储和直返设置控制。Gemini 原生和 Responses 协议不添加此参数。</p>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">可与上游图片响应直返同时开启。异步结果是否转存由生成结果转存、图片存储和直返设置控制。Gemini 原生和 Responses 协议不添加此参数。</p>
                   </div>
                   <Toggle v-model="form.image_force_url_response_enabled" />
                 </div>
@@ -4800,12 +4800,49 @@
                 />
               </div>
 
+              <div class="space-y-3">
+                <div class="flex items-start justify-between gap-4">
+                  <div>
+                    <div id="media-result-transfer-label" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.gatewayForwarding.mediaResultTransfer") }}
+                    </div>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.gatewayForwarding.mediaResultTransferHint") }}
+                    </p>
+                  </div>
+                  <Toggle v-model="form.media_result_transfer_enabled" aria-labelledby="media-result-transfer-label" />
+                </div>
+                <fieldset v-if="form.media_result_transfer_enabled">
+                  <legend class="mb-2 text-xs font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.gatewayForwarding.mediaResultTransferGroups") }}
+                  </legend>
+                  <div v-if="mediaResultTransferGroups.length" class="grid max-h-52 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                    <label
+                      v-for="group in mediaResultTransferGroups"
+                      :key="group.id"
+                      class="flex min-w-0 items-center gap-2 rounded border border-gray-200 px-3 py-2 text-sm dark:border-dark-700"
+                    >
+                      <input
+                        v-model="form.media_result_transfer_group_ids"
+                        type="checkbox"
+                        :value="group.id"
+                        class="h-4 w-4 rounded border-gray-300 text-blue-600"
+                      />
+                      <span class="truncate text-gray-700 dark:text-gray-200">{{ group.name }} (#{{ group.id }})</span>
+                    </label>
+                  </div>
+                  <p v-else class="text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.gatewayForwarding.mediaResultTransferNoGroups") }}
+                  </p>
+                </fieldset>
+              </div>
+
               <div class="mt-6 border-t border-gray-100 pt-5 dark:border-dark-700" data-testid="image-upstream-response-passthrough">
                 <div class="flex items-center justify-between">
                   <div class="pr-4">
                     <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">上游图片响应直返</label>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">同步和异步请求均保留上游返回的图片格式：URL 直接返回，Base64 也直接返回，不下载结果图片、不转存到图片存储。优先于响应格式兼容和 URL 转 Base64；输入图片处理不受影响。</p>
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">异步接口仍需开启图片存储总开关，直返账号的生成结果不会转存。异步 Base64 结果会保存在任务缓存中，上游链接的有效期由上游决定。</p>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">开启生成结果转存后，选中分组优先返回本站存储链接。异步接口仍需开启图片存储总开关。直返时，异步 Base64 结果会保存在任务缓存中，上游链接的有效期由上游决定。</p>
                   </div>
                   <Toggle v-model="form.image_upstream_response_passthrough_enabled" />
                 </div>
@@ -9464,6 +9501,7 @@ const adminApiKeyOperating = ref(false);
 const newAdminApiKey = ref("");
 const subscriptionGroups = ref<AdminGroup[]>([]);
 const imageAspectRatioGroups = ref<AdminGroup[]>([]);
+const mediaResultTransferGroups = ref<AdminGroup[]>([]);
 
 // Upstream billing probe state
 const upstreamBillingProbeLoading = ref(true);
@@ -10334,6 +10372,8 @@ const form = reactive<SettingsForm>({
   image_url_response_b64_account_ids: [] as number[],
   image_upstream_response_passthrough_enabled: false,
   image_upstream_response_passthrough_account_ids: [] as number[],
+  media_result_transfer_enabled: false,
+  media_result_transfer_group_ids: [] as number[],
   image_force_url_response_enabled: false,
   image_force_url_response_account_ids: [] as number[],
   // 余额、订阅到期与账号限额通知
@@ -11596,6 +11636,7 @@ async function loadSettings() {
 async function loadSubscriptionGroups() {
   try {
     const groups = await adminAPI.groups.getAll();
+    mediaResultTransferGroups.value = groups.filter((group) => group.status === "active");
     imageAspectRatioGroups.value = groups.filter(
       (group) => group.status === "active" && group.allow_image_generation,
     );
@@ -11610,6 +11651,7 @@ async function loadSubscriptionGroups() {
   } catch (_error: unknown) {
     subscriptionGroups.value = [];
     imageAspectRatioGroups.value = [];
+    mediaResultTransferGroups.value = [];
   }
 }
 
@@ -12098,6 +12140,8 @@ async function saveSettings() {
       image_url_response_b64_account_ids: [...form.image_url_response_b64_account_ids],
       image_upstream_response_passthrough_enabled: form.image_upstream_response_passthrough_enabled,
       image_upstream_response_passthrough_account_ids: [...form.image_upstream_response_passthrough_account_ids],
+      media_result_transfer_enabled: form.media_result_transfer_enabled,
+      media_result_transfer_group_ids: [...form.media_result_transfer_group_ids],
       image_force_url_response_enabled: form.image_force_url_response_enabled,
       image_force_url_response_account_ids: [...form.image_force_url_response_account_ids],
       // Payment configuration

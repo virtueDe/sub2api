@@ -298,7 +298,7 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		if err != nil {
 			return nil, err
 		}
-		writeProviderVideoResponse(c, resp, data, result, passthroughEndpoint, s.responseHeaderFilter)
+		s.writeProviderVideoResponse(c, resp, data, result, passthroughEndpoint, account)
 		return result, nil
 	}
 	if resp.StatusCode >= 300 {
@@ -321,7 +321,7 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		parseVideoAPIPassthroughCompletion(data, result)
 	}
 	applyVideoPending(c, result)
-	writeProviderVideoResponse(c, resp, data, result, passthroughEndpoint, s.responseHeaderFilter)
+	s.writeProviderVideoResponse(c, resp, data, result, passthroughEndpoint, account)
 	return result, nil
 }
 

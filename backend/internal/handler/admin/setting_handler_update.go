@@ -391,6 +391,8 @@ type UpdateSettingsRequest struct {
 
 	ImageUpstreamResponsePassthroughEnabled    *bool    `json:"image_upstream_response_passthrough_enabled"`
 	ImageUpstreamResponsePassthroughAccountIDs *[]int64 `json:"image_upstream_response_passthrough_account_ids"`
+	MediaResultTransferEnabled                 *bool    `json:"media_result_transfer_enabled"`
+	MediaResultTransferGroupIDs                *[]int64 `json:"media_result_transfer_group_ids"`
 	ImageForceURLResponseEnabled               *bool    `json:"image_force_url_response_enabled"`
 	ImageForceURLResponseAccountIDs            *[]int64 `json:"image_force_url_response_account_ids"`
 	ImageDiagnosticEnabled                     *bool    `json:"image_diagnostic_enabled"`
@@ -2140,6 +2142,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ImageURLResponseB64AccountIDs
 		}(),
+		MediaResultTransferEnabled: func() bool {
+			if req.MediaResultTransferEnabled != nil {
+				return *req.MediaResultTransferEnabled
+			}
+			return previousSettings.MediaResultTransferEnabled
+		}(),
+		MediaResultTransferGroupIDs: func() []int64 {
+			if req.MediaResultTransferGroupIDs != nil {
+				return normalizeInt64IDList(*req.MediaResultTransferGroupIDs)
+			}
+			return previousSettings.MediaResultTransferGroupIDs
+		}(),
 		ImageUpstreamResponsePassthroughEnabled: func() bool {
 			if req.ImageUpstreamResponsePassthroughEnabled != nil {
 				return *req.ImageUpstreamResponsePassthroughEnabled
@@ -2494,6 +2508,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ImageURLResponseB64AccountIDs:                          updatedSettings.ImageURLResponseB64AccountIDs,
 		ImageUpstreamResponsePassthroughEnabled:                updatedSettings.ImageUpstreamResponsePassthroughEnabled,
 		ImageUpstreamResponsePassthroughAccountIDs:             updatedSettings.ImageUpstreamResponsePassthroughAccountIDs,
+		MediaResultTransferEnabled:                             updatedSettings.MediaResultTransferEnabled,
+		MediaResultTransferGroupIDs:                            updatedSettings.MediaResultTransferGroupIDs,
 		ImageForceURLResponseEnabled:                           updatedSettings.ImageForceURLResponseEnabled,
 		ImageForceURLResponseAccountIDs:                        updatedSettings.ImageForceURLResponseAccountIDs,
 		ImageDiagnosticEnabled:                                 updatedSettings.ImageDiagnosticEnabled,

@@ -136,8 +136,8 @@ func (t *imageDownloadTransport) RoundTrip(req *http.Request) (*http.Response, e
 }
 
 func (t *imageDownloadTransport) route(req *http.Request) (http.RoundTripper, error) {
-	if req.URL == nil {
-		return nil, errors.New("image url is empty")
+	if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.User != nil {
+		return nil, errors.New("invalid image download URL")
 	}
 	host := req.URL.Hostname()
 	if isBlockedImageDownloadHost(host) {
