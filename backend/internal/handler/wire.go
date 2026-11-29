@@ -214,9 +214,10 @@ func ProvideUsageHandlerWithDailyTokenRanking(
 	apiKeyService *service.APIKeyService,
 	opsService *service.OpsService,
 	settingService *service.SettingService,
+	channelService *service.ChannelService,
 	dailyTokenRankingService *service.DailyTokenRankingService,
 ) *UsageHandler {
-	h := NewUsageHandler(usageService, apiKeyService, opsService, settingService)
+	h := NewUsageHandler(usageService, apiKeyService, opsService, settingService, channelService)
 	h.SetDailyTokenRankingService(dailyTokenRankingService)
 	return h
 }
