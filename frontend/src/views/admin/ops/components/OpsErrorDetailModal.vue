@@ -130,7 +130,7 @@
 
       </div>
 
-      <ImageGenerationDetail v-if="detail.image_generation || (detail.inbound_endpoint || '').includes('/images/')" :detail="detail.image_generation" />
+      <ImageGenerationDetail v-if="detail.image_generation || (detail.inbound_endpoint || '').includes('/images/')" :detail="detail.image_generation" :endpoint="detail.request_path || detail.inbound_endpoint" />
 
       <div v-if="rootCauseMessage" class="rounded-xl bg-amber-50 p-6 dark:bg-amber-900/10">
         <h3 class="text-sm font-black uppercase tracking-wider text-amber-900 dark:text-amber-200">{{ t('admin.ops.errorDetail.rootCause') }}</h3>

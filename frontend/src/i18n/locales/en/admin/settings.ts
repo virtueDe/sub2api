@@ -15,14 +15,14 @@ export default {
       },
       features: {
         imageDiagnostics: {
-          title: 'Image generation diagnostics',
-          description: 'Capture details for selected users to investigate generation failures, parameters, and results. Off by default.',
-          enabled: 'Record image details for selected users',
+          title: 'Image and video generation diagnostics',
+          description: 'Capture image and video generation details for selected users to troubleshoot failures, parameters, and results. Off by default.',
+          enabled: 'Record image and video details for selected users',
           enabledHint: 'Applies to new requests after saving; other instances sync within about 30 seconds. Turning off stops new records and keeps existing details.',
           users: 'Users to investigate',
           usersHint: '{count} / 50 selected. Search by email, select multiple users, or remove them. Only selected users are recorded.',
-          empty: 'No users selected. No image details will be recorded.',
-          storageHint: 'Records prompts, common parameters, input image metadata, and output image links, up to 64 KiB per record. Image Base64 is excluded. Large responses are marked as truncated, and image links may expire. Billing is unaffected. Turn off after troubleshooting.',
+          empty: 'Select users to start capturing generation details.',
+          storageHint: 'Records prompts, common parameters, upload metadata, and result links, up to 64 KiB per record. Video details are linked when a task is checked or its result is downloaded. Links may expire and oversized records are marked as truncated.',
         },
 
         checkin: {

@@ -420,3 +420,33 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	}
 	require.Len(t, bindings.billed, 1)
 }
+
+func TestGrokMediaVideoDiagnosticsKeepsCreatePromptAndPublicContentPath(t *testing.T) {
+	h, slots, _, upstream := newGrokMediaSlotHandler(t, false, false)
+	settings := service.NewSettingService(imageDiagnosticHandlerSettings{userIDs: "[10]"}, h.cfg)
+	ctx := service.WithImageDiagnosticSettings(context.Background(), settings)
+	upstream.call = func(req *http.Request, _ int64) (*http.Response, error) {
+		body := `{"request_id":"task","status":"pending"}`
+		if req.Method == http.MethodGet {
+			body = `{"request_id":"task","status":"done","video":{"url":"https://upstream.example.test/video.mp4?secret=signed"}}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+
+	c, w := grokMediaSlotContext(ctx, true)
+	h.GrokVideoGeneration(c)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Nil(t, service.ImageGenerationCaptureFromContext(c.Request.Context()))
+	c, w = grokMediaSlotContext(ctx, false)
+	h.GrokVideoStatus(c)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	detail := service.ImageGenerationDetailFromContext(c.Request.Context())
+	require.NotNil(t, detail)
+	require.Equal(t, "test", detail.Prompt)
+	require.EqualValues(t, 6, detail.RequestParams["duration"])
+	require.Len(t, detail.Images, 1)
+	require.Equal(t, "/v1/videos/task/content", detail.Images[0].URL)
+	require.NotContains(t, service.ImageGenerationDetailJSONForUser(detail, 10), "secret=signed")
+	slots.assertReleased(t)
+}

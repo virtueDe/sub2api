@@ -339,15 +339,17 @@ export default {
   // Usage
   usage: {
     imageDetail: {
-      metadataOnly: 'This record contains diagnostic metadata, not image binaries. Image links may have expired.',
-      truncated: 'Some content exceeded the capture limit and was omitted. This does not indicate a generation failure.',
-      title: 'Image generation details',
+      metadataOnly: 'This record contains diagnostic metadata only. Result links may have expired.',
+      truncated: 'Some content exceeded the capture limit and was omitted.',
+      title: 'Image and video generation details',
       action: 'Details',
       prompt: 'Prompt',
       requestParams: 'Request parameters',
       images: 'Generated images',
       noImages: 'No images generated',
-      notRecorded: 'Image details were not saved for this historical record.',
+      videos: 'Video result links',
+      noVideos: 'No video result links recorded.',
+      notRecorded: 'Generation details were not saved for this historical record.',
       partial: 'Partial image generated before failure',
       imageUnavailable: 'Image unavailable. The original link may have expired.',
       imageAlt: 'Generated image {index}',

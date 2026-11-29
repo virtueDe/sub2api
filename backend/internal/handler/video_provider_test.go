@@ -29,9 +29,9 @@ func (r *providerVideoUsageLogs) Create(_ context.Context, log *service.UsageLog
 
 func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 	for _, tc := range []struct{ platform, model, create, pending, path, failed, completed string }{
-		{service.PlatformSeedance, "seedance-public", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"running"}`, "/contents/generations/tasks", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"succeeded"}`},
-		{service.PlatformWan, "wan2.6-t2v", `{"output":{"task_id":"job-1","task_status":"PENDING"}}`, `{"output":{"task_id":"job-1","task_status":"RUNNING"}}`, "/services/aigc/video-generation/video-synthesis", `{"output":{"task_id":"job-1","task_status":"FAILED"}}`, `{"output":{"task_id":"job-1","task_status":"SUCCEEDED"}}`},
-		{service.PlatformKling, "kling-v2-6", `{"code":0,"data":{"task_id":"job-1","task_status":"submitted"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"processing"}}`, "/videos/text2video", `{"code":0,"data":{"task_id":"job-1","task_status":"failed"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"succeed"}}`},
+		{service.PlatformSeedance, "seedance-public", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"running"}`, "/contents/generations/tasks", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"succeeded","content":{"video_url":"https://media.example.test/result.mp4"}}`},
+		{service.PlatformWan, "wan2.6-t2v", `{"output":{"task_id":"job-1","task_status":"PENDING"}}`, `{"output":{"task_id":"job-1","task_status":"RUNNING"}}`, "/services/aigc/video-generation/video-synthesis", `{"output":{"task_id":"job-1","task_status":"FAILED"}}`, `{"output":{"task_id":"job-1","task_status":"SUCCEEDED","video_url":"https://media.example.test/result.mp4"}}`},
+		{service.PlatformKling, "kling-v2-6", `{"code":0,"data":{"task_id":"job-1","task_status":"submitted"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"processing"}}`, "/videos/text2video", `{"code":0,"data":{"task_id":"job-1","task_status":"failed"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"succeed","task_result":{"videos":[{"url":"https://media.example.test/result.mp4"}]}}}`},
 		{service.PlatformSora, "sora-2", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"in_progress"}`, "/videos", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"completed"}`},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
@@ -44,6 +44,7 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 				&service.DeferredService{}, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
 			var owner int64
 			statusBody := tc.pending
+			settings := service.NewSettingService(imageDiagnosticHandlerSettings{userIDs: "[10]"}, h.cfg)
 			upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
 				body := statusBody
 				if strings.HasSuffix(req.URL.Path, "/content") {
@@ -78,6 +79,7 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 					body = `{"model":"` + tc.model + `","prompt":"waves","seconds":20,"size":"1280x720"}`
 				}
 				c.Request = httptest.NewRequest(method, "/v1/videos", strings.NewReader(body))
+				c.Request = c.Request.WithContext(service.WithImageDiagnosticSettings(c.Request.Context(), settings))
 				c.Request.Header.Set("Content-Type", "application/json")
 				c.Params = gin.Params{{Key: "request_id", Value: id}}
 				return c, w
@@ -135,6 +137,10 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 			h.ProviderVideos(c)
 			require.Equal(t, 200, w.Code, w.Body.String())
 			require.Equal(t, "failed", gjson.Get(w.Body.String(), "status").String())
+			failure, ok := service.GetOpsStreamError(c)
+			require.True(t, ok)
+			require.Equal(t, "video_generation_failed", failure.Code)
+			require.Equal(t, "waves", service.ImageGenerationDetailFromContext(c.Request.Context()).Prompt)
 			require.Empty(t, bindings.billed)
 			require.Empty(t, logs.logs)
 			statusBody = tc.completed
@@ -151,7 +157,7 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 				c.Params = gin.Params{{Key: "task_id", Value: "job-1"}}
 				h.SeedanceTasks(c)
 			case service.PlatformSora:
-				c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+id+"/content", nil)
+				c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+id+"/content", nil).WithContext(c.Request.Context())
 				h.ProviderVideos(c)
 			default:
 				c.Params = gin.Params{{Key: "request_id", Value: "job-1"}}
@@ -163,6 +169,17 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 			require.Equal(t, service.StableGrokVideoBillingRequestID(taskKey), logs.logs[0].RequestID)
 			require.InDelta(t, 0.1, logs.logs[0].ActualCost, 1e-12)
 			require.Equal(t, string(service.BillingModePerRequest), *logs.logs[0].BillingMode)
+			detail := logs.logs[0].ImageGeneration
+			require.NotNil(t, detail)
+			require.Equal(t, "waves", detail.Prompt)
+			require.EqualValues(t, 20, detail.RequestParams["seconds"])
+			require.NotEmpty(t, detail.Images)
+			require.Equal(t, "video/mp4", detail.Images[0].MimeType)
+			if tc.platform == service.PlatformSora {
+				require.Equal(t, "/v1/videos/"+id+"/content", detail.Images[0].URL)
+			} else {
+				require.Equal(t, "https://media.example.test/result.mp4", detail.Images[0].URL)
+			}
 		})
 	}
 }

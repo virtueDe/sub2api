@@ -22,6 +22,24 @@ describe('ImageGenerationDetail', () => {
     expect(wrapper.text()).not.toContain('usage.imageDetail.notRecorded')
   })
 
+  it('shows video links without treating them as images', async () => {
+    const wrapper = mount(ImageGenerationDetail, { props: {
+      endpoint: '/v1/videos/example',
+      detail: { prompt: 'waves', request_params: { seconds: 5 }, images: [] },
+    } })
+    expect(wrapper.text()).toContain('usage.imageDetail.noVideos')
+    await wrapper.setProps({ detail: { prompt: 'waves', request_params: {}, images: [
+      { mime_type: 'video/mp4', url: 'https://example.com/result.mp4' },
+      { mime_type: 'video/mp4', url: '/v1/videos/example/content' },
+      { mime_type: 'video/mp4', url: 'javascript:alert(1)' },
+    ] } })
+    expect(wrapper.findAll('a')).toHaveLength(1)
+    expect(wrapper.get('a').attributes('href')).toBe('https://example.com/result.mp4')
+    expect(wrapper.get('code').text()).toBe('/v1/videos/example/content')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('javascript:')
+  })
+
   it('renders partial images, rejects unsafe URLs and resets image errors for a new record', async () => {
     const wrapper = mount(ImageGenerationDetail, { props: { detail: {
       prompt: 'cat', request_params: {}, images: [

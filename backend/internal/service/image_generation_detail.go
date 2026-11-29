@@ -31,6 +31,7 @@ type ImageGenerationDetail struct {
 	MetadataOnly  bool             `json:"metadata_only,omitempty"`
 	Truncated     bool             `json:"truncated,omitempty"`
 	ownerID       int64
+	video         bool
 }
 
 type GeneratedImage struct {
@@ -73,6 +74,9 @@ func ImageGenerationDetailFromContext(ctx context.Context) *ImageGenerationDetai
 	if detail, ok := ctx.Value(imageGenerationDetailContextKey{}).(*ImageGenerationDetail); ok {
 		return detail
 	}
+	if capture := videoDiagnosticCaptureFromContext(ctx); capture != nil {
+		return capture.Snapshot()
+	}
 	return ImageGenerationCaptureFromContext(ctx).Snapshot()
 }
 
@@ -88,7 +92,11 @@ func NewImageGenerationCapture(_ string, _ []byte) *ImageGenerationCapture {
 func (c *ImageGenerationCapture) Enabled() bool { return c != nil && c.detail != nil }
 
 func newAuthorizedImageCapture(userID int64, contentType string, body []byte) *ImageGenerationCapture {
-	c := &ImageGenerationCapture{detail: &ImageGenerationDetail{ownerID: userID, MetadataOnly: true, RequestParams: map[string]any{}, Images: []GeneratedImage{}}}
+	return newAuthorizedGenerationCapture(userID, contentType, body, false)
+}
+
+func newAuthorizedGenerationCapture(userID int64, contentType string, body []byte, video bool) *ImageGenerationCapture {
+	c := &ImageGenerationCapture{detail: &ImageGenerationDetail{ownerID: userID, video: video, MetadataOnly: true, RequestParams: map[string]any{}, Images: []GeneratedImage{}}}
 	mediaType, options, _ := mime.ParseMediaType(contentType)
 	if mediaType == "multipart/form-data" {
 		reader := multipart.NewReader(bytes.NewReader(body), options["boundary"])
@@ -106,19 +114,18 @@ func newAuthorizedImageCapture(userID int64, contentType string, body []byte) *I
 					if name == "mask" {
 						key = "mask"
 					}
-					files, _ := c.detail.RequestParams[key].([]any)
-					if len(files) < 16 {
-						c.detail.RequestParams[key] = append(files, map[string]any{"filename": boundedImageText(part.FileName(), 256), "content_type": boundedImageText(part.Header.Get("Content-Type"), 128), "size": size})
-					} else {
-						c.detail.Truncated = true
-					}
+					c.addDiagnosticFile(key, part, size)
+				} else if video && videoDiagnosticReference(strings.TrimSuffix(name, "[]")) {
+					c.addDiagnosticFile(strings.TrimSuffix(name, "[]"), part, size)
 				}
-			} else if imageDiagnosticField(name) {
+			} else if generationDiagnosticField(name, video) {
 				value, _ := io.ReadAll(io.LimitReader(part, imageDetailStringBytes+1))
 				if len(value) > imageDetailStringBytes {
 					c.detail.Truncated = true
 				} else {
-					c.detail.RequestParams[name] = imagepayload.SanitizeText(string(value))
+					if clean := diagnosticRequestText(name, string(value), video); clean != "" {
+						c.detail.RequestParams[name] = clean
+					}
 				}
 			}
 			_ = part.Close()
@@ -150,6 +157,38 @@ func newAuthorizedImageCapture(userID int64, contentType string, body []byte) *I
 	return c
 }
 
+func (c *ImageGenerationCapture) addDiagnosticFile(key string, part *multipart.Part, size int64) {
+	files, _ := c.detail.RequestParams[key].([]any)
+	if len(files) >= 16 {
+		c.detail.Truncated = true
+		return
+	}
+	c.detail.RequestParams[key] = append(files, map[string]any{
+		"filename":     boundedImageText(part.FileName(), 256),
+		"content_type": boundedImageText(part.Header.Get("Content-Type"), 128),
+		"size":         size,
+	})
+}
+
+func generationDiagnosticField(key string, video bool) bool {
+	return imageDiagnosticField(key) || (video && videoDiagnosticField(key))
+}
+
+func diagnosticRequestText(key, value string, video bool) string {
+	switch key {
+	case "image", "images", "mask", "image_url", "url", "fileUri", "file_uri":
+		value = diagnosticImageURL(value)
+	default:
+		if video && videoDiagnosticReference(key) {
+			value = diagnosticImageURL(value)
+		}
+	}
+	if video {
+		value = videoDiagnosticDataURI.ReplaceAllString(value, "[MEDIA_DATA_OMITTED]")
+	}
+	return imagepayload.SanitizeText(value)
+}
+
 func imageDiagnosticField(key string) bool {
 	switch key {
 	case "model", "prompt", "negative_prompt", "negativePrompt", "n", "size", "quality", "style", "background", "response_format", "output_format", "output_compression", "moderation", "seed", "aspect_ratio", "aspectRatio", "imageSize", "sampleCount", "numberOfImages", "personGeneration", "enhancePrompt", "addWatermark", "generationConfig", "generation_config", "imageConfig", "image_config", "responseModalities", "response_modalities", "temperature", "topP", "topK", "maxOutputTokens", "contents", "parts", "messages", "input", "content", "text", "role", "type", "image", "images", "mask", "image_url", "url", "inlineData", "inline_data", "fileData", "file_data", "fileUri", "file_uri", "mimeType", "mime_type":
@@ -167,7 +206,7 @@ func (c *ImageGenerationCapture) requestValue(raw string, key string, depth int,
 	if raw[0] == '{' {
 		out := map[string]any{}
 		walkImageDiagnosticJSON(raw, func(k, v string) bool {
-			if imageDiagnosticField(k) {
+			if generationDiagnosticField(k, c.detail.video) {
 				if value := c.requestValue(v, k, depth+1, budget, nodes); value != nil {
 					out[strings.Clone(k)] = value
 				}
@@ -206,15 +245,10 @@ func (c *ImageGenerationCapture) requestValue(raw string, key string, depth int,
 			c.detail.Truncated = true
 			return nil
 		}
-		value := node.Str
-		switch key {
-		case "image", "images", "mask", "image_url", "url", "fileUri", "file_uri":
-			value = diagnosticImageURL(value)
-		}
+		value := diagnosticRequestText(key, node.Str, c.detail.video)
 		if value == "" {
 			return nil
 		}
-		value = imagepayload.SanitizeText(value)
 		*budget -= len(value)
 		return strings.Clone(value)
 	}
@@ -230,6 +264,9 @@ func (c *ImageGenerationCapture) requestValue(raw string, key string, depth int,
 func collectDiagnosticPrompt(value any, texts *[]string) {
 	switch v := value.(type) {
 	case map[string]any:
+		if prompt, ok := v["prompt"].(string); ok {
+			*texts = append(*texts, prompt)
+		}
 		if text, ok := v["text"].(string); ok {
 			*texts = append(*texts, text)
 		}
@@ -522,6 +559,7 @@ func cloneImageDetail(detail *ImageGenerationDetail) *ImageGenerationDetail {
 		return nil
 	}
 	copy.ownerID = detail.ownerID
+	copy.video = detail.video
 	return copy
 }
 
@@ -534,9 +572,9 @@ func ImageGenerationDetailJSON(detail *ImageGenerationDetail) any {
 	copy := *detail
 	copy.MetadataOnly = true
 	copy.Truncated = copy.Truncated || len(copy.Prompt) > imageDetailStringBytes || len(detail.Images) > 16
-	copy.Prompt = imagepayload.SanitizeText(boundedImageText(copy.Prompt, imageDetailStringBytes))
+	copy.Prompt = diagnosticRequestText("prompt", boundedImageText(copy.Prompt, imageDetailStringBytes), copy.video)
 	budget, nodes := 24*1024, 256
-	copy.RequestParams, _ = boundedDiagnosticValue(detail.RequestParams, "", 0, &budget, &nodes, &copy.Truncated).(map[string]any)
+	copy.RequestParams, _ = boundedDiagnosticValue(detail.RequestParams, "", 0, &budget, &nodes, &copy.Truncated, copy.video).(map[string]any)
 	if copy.RequestParams == nil {
 		copy.RequestParams = map[string]any{}
 	}
@@ -544,7 +582,11 @@ func ImageGenerationDetailJSON(detail *ImageGenerationDetail) any {
 	for i := range copy.Images {
 		copy.Truncated = copy.Truncated || len(copy.Images[i].RevisedPrompt) > 2048 || len(copy.Images[i].MimeType) > 128
 		copy.Images[i].B64JSON = ""
-		copy.Images[i].URL = diagnosticImageURL(copy.Images[i].URL)
+		if copy.video {
+			copy.Images[i].URL = diagnosticVideoResultURL(copy.Images[i].URL)
+		} else {
+			copy.Images[i].URL = diagnosticImageURL(copy.Images[i].URL)
+		}
 		copy.Images[i].MimeType = boundedImageText(copy.Images[i].MimeType, 128)
 		copy.Images[i].RevisedPrompt = imagepayload.SanitizeText(boundedImageText(copy.Images[i].RevisedPrompt, 2048))
 	}
@@ -569,7 +611,7 @@ func ImageGenerationDetailJSON(detail *ImageGenerationDetail) any {
 }
 
 // Reapply the small allowlist at persistence, even if a caller changes a snapshot.
-func boundedDiagnosticValue(value any, key string, depth int, budget, nodes *int, truncated *bool) any {
+func boundedDiagnosticValue(value any, key string, depth int, budget, nodes *int, truncated *bool, video bool) any {
 	*nodes--
 	if depth > 10 || *nodes < 0 || *budget <= 0 {
 		*truncated = true
@@ -579,8 +621,8 @@ func boundedDiagnosticValue(value any, key string, depth int, budget, nodes *int
 	case map[string]any:
 		out := map[string]any{}
 		for k, child := range v {
-			if imageDiagnosticField(k) || k == "filename" || k == "content_type" {
-				if clean := boundedDiagnosticValue(child, k, depth+1, budget, nodes, truncated); clean != nil {
+			if generationDiagnosticField(k, video) || k == "filename" || k == "content_type" {
+				if clean := boundedDiagnosticValue(child, k, depth+1, budget, nodes, truncated, video); clean != nil {
 					out[k] = clean
 				}
 			}
@@ -593,7 +635,7 @@ func boundedDiagnosticValue(value any, key string, depth int, budget, nodes *int
 		*truncated = *truncated || len(v) > 32
 		out := []any{}
 		for _, child := range v[:min(len(v), 32)] {
-			if clean := boundedDiagnosticValue(child, key, depth+1, budget, nodes, truncated); clean != nil {
+			if clean := boundedDiagnosticValue(child, key, depth+1, budget, nodes, truncated, video); clean != nil {
 				out = append(out, clean)
 			}
 			if *nodes <= 0 || *budget <= 0 {
@@ -606,12 +648,9 @@ func boundedDiagnosticValue(value any, key string, depth int, budget, nodes *int
 			*truncated = true
 			return nil
 		}
-		switch key {
-		case "image", "images", "mask", "image_url", "url", "fileUri", "file_uri":
-			v = diagnosticImageURL(v)
-		}
+		v = diagnosticRequestText(key, v, video)
 		*budget -= len(v)
-		return imagepayload.SanitizeText(v)
+		return v
 	case float64, int, int64, bool, json.Number:
 		return v
 	}

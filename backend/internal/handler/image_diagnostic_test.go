@@ -14,10 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type imageDiagnosticHandlerSettings struct{ service.SettingRepository }
+type imageDiagnosticHandlerSettings struct {
+	service.SettingRepository
+	userIDs string
+}
 
-func (imageDiagnosticHandlerSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
-	return map[string]string{service.SettingKeyImageDiagnosticEnabled: "true", service.SettingKeyImageDiagnosticUserIDs: "[7]"}, nil
+func (s imageDiagnosticHandlerSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
+	ids := s.userIDs
+	if ids == "" {
+		ids = "[7]"
+	}
+	return map[string]string{service.SettingKeyImageDiagnosticEnabled: "true", service.SettingKeyImageDiagnosticUserIDs: ids}, nil
 }
 
 func diagnosticTestContext(t *testing.T, userID int64, path string) (*gin.Context, *httptest.ResponseRecorder) {
