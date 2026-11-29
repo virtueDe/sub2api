@@ -1576,7 +1576,10 @@ func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	}
 
 	if value, ok := c.Get(videoTransferCaptureKey); ok {
-		content := value.(*generatedVideoContent)
+		content, valid := value.(*generatedVideoContent)
+		if !valid || content == nil {
+			return fmt.Errorf("invalid generated video content capture")
+		}
 		var err error
 		content.data, content.contentType, err = readGeneratedVideo(c.Request.Context(), resp)
 		return err

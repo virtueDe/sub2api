@@ -2963,14 +2963,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					_, _ = io.WriteString(c.Writer, line)
 					flusher.Flush()
 				} else {
-					var rawToWrite string
-					rawToWrite = payload
-
 					var rawBytes []byte
 					if isOAuth {
 						innerBytes, err := unwrapGeminiResponse([]byte(payload))
 						if err == nil {
-							rawToWrite = string(innerBytes)
 							rawBytes = innerBytes
 						}
 					} else {
@@ -3003,9 +2999,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 							_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":{\"message\":%q}}\n\n", mediaResultTransferMessage)
 							flusher.Flush()
 						} else if isOAuth || !bytes.Equal(rewritten, rawBytes) {
-							rawToWrite = string(rewritten)
 							// SSE format requires double newline (\n\n) to separate events
-							_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+							_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rewritten)
 						} else {
 							// Pass-through for AI Studio responses.
 							_, _ = io.WriteString(c.Writer, line)

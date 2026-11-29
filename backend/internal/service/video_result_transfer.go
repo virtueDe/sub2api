@@ -191,7 +191,11 @@ func (s *OpenAIGatewayService) saveGeneratedVideo(ctx context.Context, uploader 
 	if err != nil {
 		return "", err
 	}
-	return result.(string), nil
+	link, ok := result.(string)
+	if !ok {
+		return "", errors.New("invalid generated video transfer result")
+	}
+	return link, nil
 }
 
 func (u *ImageResultUploader) fetchGeneratedVideo(ctx context.Context, source string) ([]byte, string, error) {
@@ -220,7 +224,7 @@ func (u *ImageResultUploader) fetchGeneratedVideo(ctx context.Context, source st
 		// The URL can carry a signed token. Keep it out of the response and logs.
 		return nil, "", errors.New("upstream video download failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return readGeneratedVideo(ctx, resp)
 }
 
