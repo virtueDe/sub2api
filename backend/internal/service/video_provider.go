@@ -37,6 +37,8 @@ var videoProviderEndpoints = map[GrokMediaEndpoint]videoProviderEndpoint{
 	"kling_image_create":          {"kling", "/videos/image2video", "/v1", "model_name", "data.task_id", true, false},
 	"kling_text_status":           {"kling", "/videos/text2video", "/v1", "model_name", "data.task_id", false, false},
 	"kling_image_status":          {"kling", "/videos/image2video", "/v1", "model_name", "data.task_id", false, false},
+	"kling_omni_create":           {"kling", "/videos/omni-video", "/v1", "model_name", "data.task_id", true, false},
+	"kling_omni_status":           {"kling", "/videos/omni-video", "/v1", "model_name", "data.task_id", false, false},
 	"sora_create":                 {"sora", "/videos", "/v1", "model", "id", true, false},
 	"sora_status":                 {"sora", "/videos", "/v1", "model", "id", false, false},
 	"sora_content":                {"sora", "/videos", "/v1", "model", "id", false, true},
@@ -51,7 +53,7 @@ func (e GrokMediaEndpoint) IsProviderVideoCreate() bool { return videoProviderEn
 
 func VideoProviderTaskKey(endpoint GrokMediaEndpoint, id string) string {
 	d := videoProviderEndpoints[endpoint]
-	// Kling task IDs live in separate text/image collections.
+	// Kling task IDs live in separate collections for each create endpoint.
 	prefix := d.provider
 	if endpoint.IsVideoAPIPassthrough() {
 		return prefix + ":passthrough:" + strings.TrimSpace(id)
@@ -350,6 +352,9 @@ func (s *OpenAIGatewayService) ProviderVideoBillingReady(ctx context.Context, ke
 	if result == nil || result.VideoCount <= 0 {
 		return false
 	}
+	if result.ReferenceVideoBilling != nil {
+		return result.ReferenceVideoBilling.ready(result)
+	}
 	resolved := s.resolveOpenAIChannelPricing(ctx, firstNonEmpty(result.BillingModel, result.Model), key)
 	if resolved != nil && resolved.Mode == BillingModePerRequest {
 		return true
@@ -474,6 +479,9 @@ func (s *OpenAIGatewayService) ForwardVideoProvider(ctx context.Context, c *gin.
 			return nil, err
 		}
 		result.ResponseID = VideoProviderTaskKey(endpoint, id)
+		var completion OpenAIForwardResult
+		parseVideoProviderCompletion(d.provider, data, &completion)
+		result.VideoFailed = completion.VideoFailed
 	} else {
 		parseVideoProviderCompletion(d.provider, data, result)
 	}
@@ -496,6 +504,13 @@ func parseVideoProviderCompletion(provider string, data []byte, result *OpenAIFo
 		}
 		if !seconds.Exists() {
 			seconds = gjson.GetBytes(data, "output.duration")
+		}
+		output := gjson.GetBytes(data, "usage.output_video_duration")
+		if !output.Exists() {
+			output = seconds
+		}
+		if output.Float() > 0 {
+			result.VideoOutputDurationSeconds = int(math.Ceil(output.Float()))
 		}
 		if input := gjson.GetBytes(data, "usage.input_video_duration"); input.Float() > 0 && seconds.Float() > 0 {
 			result.VideoDurationSeconds = int(math.Ceil(input.Float() + seconds.Float()))

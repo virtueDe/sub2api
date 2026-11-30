@@ -159,6 +159,10 @@ func PrepareVideoAPIRequest(c *gin.Context, platform string, body []byte) (GrokM
 	return endpoint, body, contentType, nil
 }
 
+func SetMeteredUnifiedVideoInput(c *gin.Context, body []byte, contentType string, billing *VideoReferenceBilling) {
+	c.Set(videoUnifiedInputKey, unifiedVideoInput{body: body, contentType: contentType, verifiedReferenceURLs: billing.verifiedURLs})
+}
+
 func (s *OpenAIGatewayService) ForwardUnifiedVideoAPI(ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint, taskKey string, body []byte, contentType string) (*OpenAIForwardResult, error) {
 	if endpoint.IsVideoAPIPassthrough() || (endpoint.IsGenerationRequest() && account.VideoAPIMode() == VideoAPIModePassthrough) {
 		return s.forwardVideoAPIPassthrough(ctx, c, account, endpoint, taskKey, body, contentType, false)
@@ -317,6 +321,7 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 			return nil, err
 		}
 		result.ResponseID = VideoProviderTaskKey(passthroughEndpoint, id)
+		result.VideoFailed = normalizeVideoAPIPassthroughStatus(gjson.GetBytes(data, "status").String()) == "failed"
 	} else {
 		parseVideoAPIPassthroughCompletion(data, result)
 	}

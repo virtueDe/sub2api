@@ -126,7 +126,7 @@ func JSONModelPathForRoute(routePath string, body []byte) (string, string) {
 }
 
 func isKlingVideoRoute(path string) bool {
-	return path == "/v1/videos/text2video" || path == "/v1/videos/image2video"
+	return path == "/v1/videos/text2video" || path == "/v1/videos/image2video" || path == "/v1/videos/omni-video"
 }
 
 func jsonModelWithPaths(body []byte, paths []string) (string, string) {

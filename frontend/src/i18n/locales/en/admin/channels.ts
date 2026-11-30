@@ -210,6 +210,8 @@ export default {
         defaultPerRequestPrice: 'Default per-request price (fallback when no tier matches)',
         defaultImagePrice: 'Default image price (fallback when no tier matches)',
         defaultVideoPrice: 'Default video price per second (fallback when no tier matches)',
+        referenceVideoPrice: 'Reference video price (USD/second)',
+        referenceVideoPriceHint: 'Leave blank to keep the existing tariff, or enter 0 to waive the reference video fee.',
         platformConfig: 'Platform Configuration',
         webSearchEmulation: 'Web Search Emulation',
         webSearchEmulationHint: '⚠️ When enabled, accounts of the matching platforms in this channel will intercept web_search requests. Use with caution.',

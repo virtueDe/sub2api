@@ -82,6 +82,26 @@ JSON 导入也可在 `credentials` 中添加以下配置，不需要数据库迁
 
 ## 统一接口
 
+### 参考视频按秒收费
+
+在 **分组管理 → 编辑分组 → 模型定价** 中打开对应的模型价卡，填写「参考视频单价（USD/秒）」。同一分组可给不同模型设置不同的单价。价卡支持精确模型和通配模型，精确模型优先。填写 `0` 免参考费，留空沿用原计费口径。正价模型的参考视频费用按服务端读取的总毫秒数折算为秒，再乘参考视频单价和视频倍率。Seedance 的生成费仍可按 Token 计。Wan 原生按秒价卡一旦设置参考单价（含 `0`），生成费使用输出时长，参考时长单独计算。
+
+例如生成 5 秒、生成单价 $0.10/秒，同时使用共 3.5 秒的参考视频、参考单价 $0.04/秒，倍率均为 1 时总价为 $0.64。提交时锁定价格和倍率，成功结算后可在用量明细中查看参考视频时长和费用。
+
+| 入口 | 可计量的参考视频格式 |
+| --- | --- |
+| Grok 原生编辑或延长 | `video.url` |
+| Seedance 原生 | `content[].video_url.url`（`type: "video_url"`） |
+| Wan 原生 | `input.media[].url`（`type: "reference_video"`） |
+| Kling Omni 原生 | `video_list[].video_url` |
+| 统一 `/v1/videos` 的 Seedance、Wan、Kling 原生模式 | JSON `reference_videos` URL 列表，或在 `metadata` 中提供厂商原生字段 |
+| Sora 原生与兼容上游 | 按上游能力提交 `input_reference` 文件或 URL |
+| `/v1/videos` 透传模式 | `reference_videos` 和上游支持的参考视频字段 |
+
+正价计费支持普通 MP4/MOV，限制为每次最多 8 段、合计 64 MiB 和 600 秒。公网 HTTPS 素材在提交时转存到已配置的媒体对象存储，上游收到转存地址。仅有厂商素材 ID 的引用无法计量，需要改用可读取的素材。网关接受的字段仍受上游模型的素材类型和格式限制。
+
+将同一提交请求发到 `POST /v1/videos?quote=true` 即可预估费用。报价只读取素材，返回 `reference_video_cost_usd`，并在可估算时返回 `estimated_total_cost_usd`。正价模型还会返回 `reference_video_duration_ms`。报价不会创建任务或预扣，实际生成费按完成后的用量结算。
+
 ### 上游 `/v1/videos` 透传
 
 Seedance / Ark、Wan / DashScope、Kling、Sora 的账号创建和编辑界面均可选择
@@ -149,6 +169,7 @@ Seedance、Wan、Kling 的厂商扩展参数放入 `metadata` 对象；例如 Kl
 | Wan 首尾帧 / 语音驱动 | `POST /api/v1/services/aigc/image2video/video-synthesis` | 同上 |
 | Kling 文生视频 | `POST /v1/videos/text2video` | `GET /v1/videos/text2video/{id}` |
 | Kling 图生视频 | `POST /v1/videos/image2video` | `GET /v1/videos/image2video/{id}` |
+| Kling Omni | `POST /v1/videos/omni-video` | `GET /v1/videos/omni-video/{id}` |
 
 上述端点保留原生请求和响应格式，查询使用原生响应中的任务 ID。Wan 自动补充异步请求头，Kling 自动签名。Seedance 另支持原生 DELETE 和历史 OpenAI 账号端点能力配置，详见 [Seedance 文档](seedance-api.md)。Sora 与统一接口共用 `/v1/videos`、状态及下载路径，使用网关包装后的 ID。
 

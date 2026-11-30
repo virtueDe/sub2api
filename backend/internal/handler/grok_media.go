@@ -129,6 +129,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		defer beginImageGenerationCapture(c, body)()
 	}
 	contentType := c.GetHeader("Content-Type")
+	quoteOnly := isGrokVideoCreateEndpoint(endpoint) && c.Query("quote") == "true"
 	unifiedCreate := c.GetBool(service.VideoUnifiedContextKey) && endpoint.IsGenerationRequest()
 	if !unifiedCreate && (endpoint == service.SeedanceEndpointCreate || endpoint.IsProviderVideoCreate()) {
 		resolution, resolutionErr := service.RequestVideoResolution(c, endpoint, body, contentType)
@@ -239,6 +240,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				return
 			}
 		}
+	}
+	if quoteOnly {
+		estimate := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
+		h.quoteVideoRequest(c, apiKey, endpoint, requestModel, estimate, body, contentType, unifiedCreate)
+		return
+	}
+	if endpoint.IsGenerationRequest() {
 		imageSlotTiming := imagetiming.Start(c.Request.Context(), "image_slot_wait")
 		imageReleaseFunc, acquired := h.acquireImageGenerationSlot(c, streamStarted)
 		imageSlotTiming.End(nil, zap.Bool("acquired", acquired))
@@ -278,7 +286,26 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
+	estimate := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
+	if isGrokVideoCreateEndpoint(endpoint) {
+		estimate.ReferenceVideoBilling = h.gatewayService.VideoReferenceTariff(c.Request.Context(), apiKey, clientRequestedModel(c, requestModel), requestModel, !endpoint.IsSeedance() && !endpoint.IsProviderVideoCreate())
+		if estimate.ReferenceVideoBilling != nil {
+			body, contentType, err = h.gatewayService.MeasureVideoReferences(c.Request.Context(), estimate.ReferenceVideoBilling, body, contentType, unifiedCreate, false)
+			if err != nil {
+				if middleware2.RejectRequestBodyMemoryOverload(c, err) {
+					return
+				}
+				h.errorResponse(c, http.StatusBadRequest, "invalid_reference_video", err.Error())
+				return
+			}
+			if unifiedCreate {
+				service.SetMeteredUnifiedVideoInput(c, body, contentType, estimate.ReferenceVideoBilling)
+			}
+			completeVideoReferenceEstimate(endpoint, &estimate)
+			c.Set(service.VideoCaptureResponseContextKey, true)
+		}
+	}
+	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, estimate)
 	if inflightErr != nil {
 		status, code, message, retryAfter := billingErrorDetails(inflightErr)
 		if retryAfter > 0 {
@@ -615,25 +642,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, result), true, nil)
+		if isGrokVideoCreateEndpoint(endpoint) && c.GetBool(service.VideoCaptureResponseContextKey) && strings.TrimSpace(result.ResponseID) == "" {
+			h.errorResponse(c, http.StatusBadGateway, "video_task_id_missing", "Upstream response lacks a task ID; do not resubmit automatically")
+			return
+		}
 		if isGrokVideoCreateEndpoint(endpoint) && strings.TrimSpace(result.ResponseID) != "" {
 			videoBillingSettlementID := service.UsageSettlementFromContext(requestCtx)
 			persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
 			defer cancelPersist()
-			bindingErr := h.gatewayService.BindGrokMediaVideoRequestAccount(
-				persistCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID,
-			)
-			if bindingErr != nil {
-				service.RejectVideoBillingReservation(requestCtx)
-				reqLog.Warn("grok_media.bind_video_request_account_failed",
-					zap.Int64("account_id", account.ID),
-					zap.String("request_id", result.ResponseID),
-					zap.Error(bindingErr),
-				)
-				if c.GetBool(service.VideoCaptureResponseContextKey) {
-					h.errorResponse(c, 503, "video_task_storage_error", "Upstream accepted the task but its owner could not be saved; do not resubmit automatically")
-					return
-				}
-			}
 			// Defer billing until status polling observes video.url. Persist create-time
 			// model/duration/resolution so status can still price if upstream omits them.
 			// Retry once: missing pending causes silent underpricing (status omits resolution).
@@ -645,6 +661,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				VideoDurationSeconds:     result.VideoDurationSeconds,
 				OriginalModel:            clientRequestedModel(c, requestModel),
 				VideoBillingSettlementID: videoBillingSettlementID,
+				ReferenceVideoBilling:    estimate.ReferenceVideoBilling,
 				Diagnostic:               service.VideoDiagnosticSnapshot(requestCtx, subject.UserID),
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
 				CreatedAt: videoCreateStartedAt,
@@ -661,8 +678,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					// The upstream task is accepted, but without the create-time snapshot
 					// the reservation cannot be reconciled to the eventual status task.
 					// Rejecting here lets the handler release it instead of leaving a
-					// dispatched settlement frozen indefinitely. Completion may still use
-					// the stable task-id fallback when the status includes duration.
+					// dispatched settlement frozen indefinitely.
 					service.RejectVideoBillingReservation(requestCtx)
 					reqLog.Error("grok_media.store_video_pending_billing_failed",
 						zap.Int64("account_id", account.ID),
@@ -675,11 +691,32 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					}
 				}
 			}
+			bind := h.gatewayService.BindGrokMediaVideoRequestAccount
+			if estimate.ReferenceVideoBilling != nil && endpoint.VideoProvider() == "" && !endpoint.IsSeedance() {
+				bind = h.gatewayService.BindMeteredGrokVideoRequestAccount
+			}
+			bindingErr := bind(persistCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, account.ID)
+			if bindingErr != nil {
+				service.RejectVideoBillingReservation(requestCtx)
+				reqLog.Warn("grok_media.bind_video_request_account_failed",
+					zap.Int64("account_id", account.ID),
+					zap.String("request_id", result.ResponseID),
+					zap.Error(bindingErr),
+				)
+				if c.GetBool(service.VideoCaptureResponseContextKey) {
+					h.errorResponse(c, 503, "video_task_storage_error", "Upstream accepted the task but its owner could not be saved; do not resubmit automatically")
+					return
+				}
+			}
 			if bindingErr == nil && pendingStoreErr == nil {
-				service.CommitVideoBillingReservation(requestCtx)
+				if result.VideoFailed {
+					service.RejectVideoBillingReservation(requestCtx)
+				} else {
+					service.CommitVideoBillingReservation(requestCtx)
+				}
 			}
 		}
-		if result.VideoFailed {
+		if result.VideoFailed && !isGrokVideoCreateEndpoint(endpoint) {
 			releaseFailedVideoBillingReservation(requestCtx, h, reqLog, apiKey, subject, requestID)
 		}
 		// Status poll OR content download can observe official done+video.url.
@@ -814,34 +851,19 @@ func prepareGrokVideoCompletionBilling(
 	pending, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskRequestID, subject.UserID, apiKey.ID)
 	if loadErr != nil {
 		reqLog.Warn("grok_media.video_pending_billing_load_failed", zap.String("request_id", taskRequestID), zap.Error(loadErr))
+		return nil
 	}
 	if pending == nil {
-		// Status omits resolution; without pending we would silently default to 480p and underbill.
-		// Allow billing only when official status carries duration (still may default resolution).
-		if statusResult.VideoDurationSeconds <= 0 {
-			reqLog.Error("grok_media.video_billing_skipped_missing_pending",
-				zap.String("request_id", taskRequestID),
-				zap.String("reason", "no create-time snapshot and status has no video.duration"),
-			)
+		metered, err := h.gatewayService.IsMeteredGrokVideoRequest(ctx, apiKey.GroupID, taskRequestID, subject.UserID, apiKey.ID)
+		if err != nil || metered || statusResult.VideoDurationSeconds <= 0 {
+			reqLog.Error("grok_media.video_billing_skipped_missing_pending", zap.String("request_id", taskRequestID), zap.Bool("metered", metered), zap.Error(err))
 			return nil
 		}
-		reqLog.Error("grok_media.video_billing_without_pending",
-			zap.String("request_id", taskRequestID),
-			zap.Int("status_duration_seconds", statusResult.VideoDurationSeconds),
-			zap.String("note", "resolution falls back to default 480p; investigate pending store failures"),
-		)
-	}
-	claimed, err := h.gatewayService.ClaimGrokVideoBilling(ctx, taskRequestID, subject.UserID, apiKey.ID)
-	if err != nil {
-		reqLog.Warn("grok_media.video_billing_claim_failed", zap.String("request_id", taskRequestID), zap.Error(err))
-		return nil
-	}
-	if !claimed {
-		reqLog.Debug("grok_media.video_billing_already_claimed", zap.String("request_id", taskRequestID))
-		return nil
+		reqLog.Warn("grok_media.video_billing_without_pending", zap.String("request_id", taskRequestID))
 	}
 	// Re-merge with pending: resolution is request-only; model/duration fill gaps.
 	merged := *statusResult
+	service.ApplyVideoReferenceBilling(&merged, pending)
 	if pending != nil {
 		merged.VideoBillingSettlementID = strings.TrimSpace(pending.VideoBillingSettlementID)
 		if strings.TrimSpace(merged.Model) == "" {
@@ -884,6 +906,17 @@ func prepareGrokVideoCompletionBilling(
 	merged.VideoResolution = service.NormalizeVideoBillingResolutionOrDefault(merged.VideoResolution)
 	// Official default duration is 8s when neither status nor create provided it.
 	merged.VideoDurationSeconds = service.NormalizeVideoBillingDurationSecondsOrDefault(merged.VideoDurationSeconds)
+	if merged.ReferenceVideoBilling != nil && !h.gatewayService.ProviderVideoBillingReady(ctx, apiKey, &merged) {
+		return nil
+	}
+	claimed, err := h.gatewayService.ClaimGrokVideoBilling(ctx, taskRequestID, subject.UserID, apiKey.ID)
+	if err != nil {
+		reqLog.Warn("grok_media.video_billing_claim_failed", zap.String("request_id", taskRequestID), zap.Error(err))
+		return nil
+	}
+	if !claimed {
+		return nil
+	}
 	// E2E latency for async video: create accept → this discovery of done+url.
 	// Bill on discovery (status/content), not after further client polls; duration
 	// must not be only the single discovery hop (~hundreds of ms).

@@ -220,9 +220,11 @@ type UsageLog struct {
 	ImageGeneration    *ImageGenerationDetail `json:"-"`
 
 	// 视频生成字段（Grok 视频按秒计费；video_count>0 的行不要求 image_size）
-	VideoCount           int
-	VideoResolution      *string
-	VideoDurationSeconds *int
+	VideoCount               int
+	VideoResolution          *string
+	VideoDurationSeconds     *int
+	ReferenceVideoDurationMs *int64
+	ReferenceVideoCost       *float64
 
 	CreatedAt time.Time
 

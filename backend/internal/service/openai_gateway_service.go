@@ -287,17 +287,19 @@ type OpenAIForwardResult struct {
 	ImageCount            int
 	// ImageEndpoint 标记请求来自专用图片端点；分组 image_count_billing 开关
 	// 只对这类请求生效，混合 Responses/Chat/WS 请求仍按 token 计费。
-	ImageEndpoint            bool
-	ImageSize                string
-	ImageInputSize           string
-	ImageOutputSize          string
-	ImageOutputSizes         []string
-	ImageSizeSource          string
-	ImageSizeBreakdown       map[string]int
-	VideoCount               int
-	VideoFailed              bool
-	VideoBillingSettlementID string
-	VideoResolution          string
+	ImageEndpoint              bool
+	ImageSize                  string
+	ImageInputSize             string
+	ImageOutputSize            string
+	ImageOutputSizes           []string
+	ImageSizeSource            string
+	ImageSizeBreakdown         map[string]int
+	VideoCount                 int
+	VideoFailed                bool
+	VideoBillingSettlementID   string
+	ReferenceVideoBilling      *VideoReferenceBilling
+	VideoOutputDurationSeconds int
+	VideoResolution            string
 	// RequestedVideoResolution comes from the create snapshot, including an omitted resolution.
 	RequestedVideoResolution *string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。

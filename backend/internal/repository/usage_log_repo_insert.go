@@ -73,6 +73,8 @@ var usageLogInsertArgTypes = [...]string{
 	"integer",     // video_count
 	"text",        // video_resolution
 	"integer",     // video_duration_seconds
+	"bigint",      // reference_video_duration_ms
+	"numeric",     // reference_video_cost
 	"text",        // service_tier
 	"text",        // reasoning_effort
 	"text",        // requested_reasoning_effort
@@ -279,6 +281,8 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -304,7 +308,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 		RETURNING id, created_at
@@ -751,6 +755,8 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -848,6 +854,8 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				video_count,
 				video_resolution,
 				video_duration_seconds,
+				reference_video_duration_ms,
+				reference_video_cost,
 				service_tier,
 				reasoning_effort,
 				requested_reasoning_effort,
@@ -915,6 +923,8 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				video_count,
 				video_resolution,
 				video_duration_seconds,
+				reference_video_duration_ms,
+				reference_video_cost,
 				service_tier,
 				reasoning_effort,
 				requested_reasoning_effort,
@@ -1022,6 +1032,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -1115,6 +1127,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -1182,6 +1196,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -1259,6 +1275,8 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			video_count,
 			video_resolution,
 			video_duration_seconds,
+			reference_video_duration_ms,
+			reference_video_cost,
 			service_tier,
 			reasoning_effort,
 			requested_reasoning_effort,
@@ -1284,7 +1302,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 	`, prepared.args...)
@@ -1407,6 +1425,8 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 			log.VideoCount,
 			videoResolution,
 			videoDurationSeconds,
+			nullInt64(log.ReferenceVideoDurationMs),
+			log.ReferenceVideoCost,
 			serviceTier,
 			reasoningEffort,
 			requestedReasoningEffort,

@@ -96,6 +96,7 @@ func prepareProviderVideoBilling(ctx context.Context, h *OpenAIGatewayHandler, k
 		return nil
 	}
 	merged := *result
+	service.ApplyVideoReferenceBilling(&merged, pending)
 	merged.VideoBillingSettlementID = strings.TrimSpace(pending.VideoBillingSettlementID)
 	merged.Model, merged.BillingModel = pending.Model, firstNonEmptyString(pending.BillingModel, pending.Model)
 	merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)

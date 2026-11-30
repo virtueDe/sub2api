@@ -52,7 +52,9 @@ func reserveVideoBilling(
 	req InflightEstimateRequest,
 ) (context.Context, func(), error) {
 	noop := func() {}
-	if cfg == nil || !cfg.Database.ImageBillingReservationEnabled || cfg.RunMode == config.RunModeSimple {
+	metered := req.ReferenceVideoBilling != nil && req.ReferenceVideoBilling.DurationMilliseconds > 0
+	if cfg == nil || cfg.RunMode == config.RunModeSimple ||
+		(!cfg.Database.ImageBillingReservationEnabled && (!metered || !cfg.Database.DurableUsageQuota())) {
 		return ctx, noop, nil
 	}
 	if UsageSettlementFromContext(ctx) != "" {

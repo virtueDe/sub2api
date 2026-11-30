@@ -669,8 +669,11 @@ type UsageLog struct {
 	ImageSizeBreakdown map[string]int `json:"image_size_breakdown"`
 	MediaType          *string        `json:"media_type"`
 
-	VideoCount      int     `json:"video_count,omitempty"`
-	VideoResolution *string `json:"video_resolution,omitempty"`
+	VideoCount               int      `json:"video_count,omitempty"`
+	VideoResolution          *string  `json:"video_resolution,omitempty"`
+	VideoDurationSeconds     *int     `json:"video_duration_seconds,omitempty"`
+	ReferenceVideoDurationMs *int64   `json:"reference_video_duration_ms,omitempty"`
+	ReferenceVideoCost       *float64 `json:"reference_video_cost,omitempty"`
 
 	HasImageGeneration bool                           `json:"has_image_generation"`
 	ImageGeneration    *service.ImageGenerationDetail `json:"image_generation,omitempty"`

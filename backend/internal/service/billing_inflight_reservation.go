@@ -380,8 +380,9 @@ type InflightEstimateRequest struct {
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
 	// 视频：分辨率与时长（秒）。
-	VideoResolution      string
-	VideoDurationSeconds int
+	VideoResolution       string
+	VideoDurationSeconds  int
+	ReferenceVideoBilling *VideoReferenceBilling
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
@@ -675,6 +676,9 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 	if req.Model == "" || (req.Kind == InflightEstimateAudio && req.AudioUnits <= 0) {
 		// 非计量请求（媒体状态查询、custom-voices 等）：无需预留，也不算「无法定价」。
 		return 0, true
+	}
+	if req.ReferenceVideoBilling != nil {
+		return req.ReferenceVideoBilling.estimate(d, req)
 	}
 	textRate, imageRate, videoRate := d.rates(ctx, apiKey)
 	videoRequest := req.Kind == InflightEstimateVideo || req.Kind == InflightEstimateTokenVideo

@@ -28,8 +28,9 @@ const videoCapturedResponseKey = "video_captured_response"
 const videoUnifiedInputKey = "video_unified_input"
 
 type unifiedVideoInput struct {
-	body        []byte
-	contentType string
+	body                  []byte
+	contentType           string
+	verifiedReferenceURLs []string
 }
 
 func rewriteUnifiedVideoModel(body []byte, contentType, model string) ([]byte, string, error) {
@@ -74,6 +75,7 @@ func applyVideoPending(c *gin.Context, result *OpenAIForwardResult) {
 	if !ok || pending == nil {
 		return
 	}
+	ApplyVideoReferenceBilling(result, pending)
 	result.Model, result.BillingModel = pending.Model, pending.BillingModel
 	if pending.UpstreamModel != "" {
 		result.UpstreamModel = pending.UpstreamModel
@@ -109,7 +111,7 @@ func ParsePublicVideoTaskID(id string) (GrokMediaEndpoint, string, error) {
 		}
 	}
 	for prefix, endpoint := range map[string]GrokMediaEndpoint{
-		"seedance:": SeedanceEndpointStatus, "wan:": "wan_status", "kling:text2video:": "kling_text_status", "kling:image2video:": "kling_image_status", "sora:": "sora_status",
+		"seedance:": SeedanceEndpointStatus, "wan:": "wan_status", "kling:text2video:": "kling_text_status", "kling:image2video:": "kling_image_status", "kling:omni-video:": "kling_omni_status", "sora:": "sora_status",
 	} {
 		if strings.HasPrefix(key, prefix) {
 			raw := strings.TrimPrefix(key, prefix)
@@ -231,6 +233,10 @@ func ConvertUnifiedVideoRequest(platform, contentType string, body []byte) (Grok
 		}
 		image = base64.StdEncoding.EncodeToString(upload)
 	}
+	references, err := unifiedVideoReferenceURLs(fields)
+	if err != nil {
+		return "", nil, "", err
+	}
 	endpoint := GrokMediaEndpoint("")
 	switch platform {
 	case PlatformSeedance:
@@ -239,6 +245,9 @@ func ConvertUnifiedVideoRequest(platform, contentType string, body []byte) (Grok
 		content := []any{}
 		if existing, ok := native["content"].([]any); ok {
 			content = append(content, existing...)
+		}
+		for _, url := range references {
+			content = append(content, map[string]any{"type": "video_url", "video_url": map[string]string{"url": url}, "role": "reference_video"})
 		}
 		if image != "" {
 			content = append(content, map[string]any{"type": "image_url", "image_url": map[string]string{"url": image}, "role": "first_frame"})
@@ -270,6 +279,17 @@ func ConvertUnifiedVideoRequest(platform, contentType string, body []byte) (Grok
 		}
 		if image != "" {
 			input["img_url"] = image
+		}
+		if len(references) > 0 {
+			media, _ := input["media"].([]any)
+			for _, url := range references {
+				media = append(media, map[string]string{"type": "reference_video", "url": url})
+			}
+			if image != "" {
+				delete(input, "img_url")
+				media = append(media, map[string]string{"type": "first_frame", "url": image})
+			}
+			input["media"] = media
 		}
 		if strings.Contains(model.String(), "kf2v") || strings.Contains(model.String(), "s2v") {
 			endpoint = "wan_image_create"
@@ -305,10 +325,25 @@ func ConvertUnifiedVideoRequest(platform, contentType string, body []byte) (Grok
 		if _, ok := native["image"]; ok {
 			endpoint = "kling_image_create"
 		}
+		if len(references) > 0 {
+			videos, _ := native["video_list"].([]any)
+			for _, url := range references {
+				videos = append(videos, map[string]string{"video_url": url, "refer_type": "feature"})
+			}
+			native["video_list"] = videos
+		}
+		if videos, ok := native["video_list"].([]any); ok && len(videos) > 0 {
+			endpoint = "kling_omni_create"
+			if image, ok := native["image"].(string); ok && image != "" {
+				images, _ := native["image_list"].([]any)
+				native["image_list"] = append(images, map[string]string{"image_url": image})
+				delete(native, "image")
+			}
+		}
 		if seconds.Exists() {
 			native["duration"] = strconv.FormatInt(seconds.Int(), 10)
 		}
-		if size != "" && endpoint == "kling_text_create" {
+		if size != "" && endpoint != "kling_image_create" {
 			native["aspect_ratio"] = aspectRatio
 		}
 	default:

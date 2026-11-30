@@ -268,6 +268,22 @@
           </div>
         </div>
 
+        <label v-if="enableReferenceVideoPricing && entry.billing_mode !== 'image'" class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
+          {{ t('admin.channels.form.referenceVideoPrice') }}
+          <input
+            :value="entry.reference_video_price_per_second"
+            @input="emitField('reference_video_price_per_second', ($event.target as HTMLInputElement).value)"
+            type="number"
+            step="any"
+            min="0"
+            class="input mt-1 block w-48 text-sm"
+            data-testid="reference-video-price"
+          />
+          <span class="mt-1 block font-normal">
+            {{ t('admin.channels.form.referenceVideoPriceHint') }}
+          </span>
+        </label>
+
         <div class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
           <div class="flex items-center justify-between gap-2">
             <label class="text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -331,6 +347,7 @@ const props = withDefaults(defineProps<{
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean
+  enableReferenceVideoPricing?: boolean
 }>(), {
   hideTokenIntervals: false,
   enableTimePricing: false,

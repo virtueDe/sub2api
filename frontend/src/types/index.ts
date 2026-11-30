@@ -1891,6 +1891,9 @@ export interface UsageLog {
   service_tier?: string | null
   reasoning_effort?: string | null
   video_count?: number
+  video_duration_seconds?: number
+  reference_video_duration_ms?: number
+  reference_video_cost?: number
   video_resolution?: string | null
   inbound_endpoint?: string | null
   upstream_endpoint?: string | null

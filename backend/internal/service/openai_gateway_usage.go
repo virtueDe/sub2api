@@ -447,7 +447,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.ActualCost = cost.ActualCost
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
 	}
-	if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
+	if snapshot := result.ReferenceVideoBilling; isVideoUsage && snapshot != nil {
+		if snapshot.DurationMilliseconds > 0 {
+			usageLog.ReferenceVideoDurationMs = &snapshot.DurationMilliseconds
+			if cost != nil {
+				usageLog.ReferenceVideoCost = &cost.ReferenceVideoCost
+			}
+		}
+		usageLog.RateMultiplier = snapshot.RateMultiplier
+		if snapshot.Pricing.Mode == BillingModeToken {
+			usageLog.RateMultiplier = snapshot.TokenRateMultiplier
+		}
+	} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
 	} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = imageMultiplier
@@ -610,6 +621,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	modelLongContextExempt bool,
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
+	if result != nil && result.VideoCount > 0 && result.ReferenceVideoBilling != nil {
+		return s.calculateReferenceVideoTaskCost(ctx, result, tokens, serviceTier)
+	}
 	billingModel := firstUsageBillingModel(billingModels)
 	seedanceTask := result != nil && strings.HasPrefix(result.ResponseID, "seedance:")
 	if result != nil && result.VideoCount > 0 && IsProviderVideoTask(result.ResponseID) {

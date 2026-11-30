@@ -421,6 +421,22 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	require.Len(t, bindings.billed, 1)
 }
 
+func TestGrokMediaVideoMeteredTaskDoesNotFallBackWhenSnapshotMissing(t *testing.T) {
+	h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false)
+	c, _ := grokMediaSlotContext(context.Background(), false)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	ctx := c.Request.Context()
+	require.NoError(t, h.gatewayService.BindMeteredGrokVideoRequestAccount(ctx, key.GroupID, "task", 10, 20, 1))
+	account, err := h.gatewayService.ResolveGrokMediaVideoRequestAccount(ctx, key.GroupID, "task", 10, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, account)
+	result := &service.OpenAIForwardResult{ResponseID: "task", Model: "grok-imagine-video", VideoCount: 1, VideoDurationSeconds: 6}
+	subject := middleware2.AuthSubject{UserID: 10, Concurrency: 5}
+	require.Nil(t, prepareGrokVideoCompletionBilling(ctx, h, zap.NewNop(), key, subject, "task", result))
+	require.Empty(t, bindings.billed)
+}
+
 func TestGrokMediaVideoDiagnosticsKeepsCreatePromptAndPublicContentPath(t *testing.T) {
 	h, slots, _, upstream := newGrokMediaSlotHandler(t, false, false)
 	settings := service.NewSettingService(imageDiagnosticHandlerSettings{userIDs: "[10]"}, h.cfg)

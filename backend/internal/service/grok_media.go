@@ -303,6 +303,14 @@ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
 	requestID string,
 	userID, apiKeyID, accountID int64,
 ) error {
+	return s.bindVideoRequestAccount(ctx, groupID, requestID, userID, apiKeyID, accountID, false)
+}
+
+func (s *OpenAIGatewayService) BindMeteredGrokVideoRequestAccount(ctx context.Context, groupID *int64, requestID string, userID, apiKeyID, accountID int64) error {
+	return s.bindVideoRequestAccount(ctx, groupID, requestID, userID, apiKeyID, accountID, true)
+}
+
+func (s *OpenAIGatewayService) bindVideoRequestAccount(ctx context.Context, groupID *int64, requestID string, userID, apiKeyID, accountID int64, metered bool) error {
 	if s == nil || s.cache == nil {
 		return fmt.Errorf("grok video request binding cache is unavailable")
 	}
@@ -318,6 +326,11 @@ func (s *OpenAIGatewayService) BindGrokMediaVideoRequestAccount(
 		if sticky := time.Duration(s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds) * time.Second; sticky > ttl {
 			ttl = sticky
 		}
+	}
+	// Keep metered ownership separate so a missing price snapshot cannot
+	// put a metered task on the legacy completion path.
+	if metered {
+		cacheKey += ":metered"
 	}
 	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), cacheKey, accountID, ttl)
 }
@@ -335,7 +348,20 @@ func (s *OpenAIGatewayService) ResolveGrokMediaVideoRequestAccount(
 	if cacheKey == "" {
 		return 0, fmt.Errorf("grok video request binding is invalid")
 	}
-	return s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
+	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey)
+	if accountID > 0 || (err != nil && !errors.Is(err, ErrStickySessionNotFound)) {
+		return accountID, err
+	}
+	return s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey+":metered")
+}
+
+func (s *OpenAIGatewayService) IsMeteredGrokVideoRequest(ctx context.Context, groupID *int64, requestID string, userID, apiKeyID int64) (bool, error) {
+	cacheKey := s.openAISessionCacheKey(GrokMediaVideoRequestSessionHash(requestID, userID, apiKeyID))
+	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), cacheKey+":metered")
+	if errors.Is(err, ErrStickySessionNotFound) {
+		return false, nil
+	}
+	return accountID > 0, err
 }
 
 // SelectGrokMediaVideoRequestAccount only admits the already authenticated
@@ -378,14 +404,15 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	Model                    string          `json:"model"`
-	BillingModel             string          `json:"billing_model,omitempty"`
-	UpstreamModel            string          `json:"upstream_model,omitempty"`
-	VideoResolution          string          `json:"video_resolution,omitempty"`
-	VideoDurationSeconds     int             `json:"video_duration_seconds,omitempty"`
-	OriginalModel            string          `json:"original_model,omitempty"`
-	VideoBillingSettlementID string          `json:"video_billing_settlement_id,omitempty"`
-	Diagnostic               json.RawMessage `json:"diagnostic,omitempty"`
+	Model                    string                 `json:"model"`
+	BillingModel             string                 `json:"billing_model,omitempty"`
+	UpstreamModel            string                 `json:"upstream_model,omitempty"`
+	VideoResolution          string                 `json:"video_resolution,omitempty"`
+	VideoDurationSeconds     int                    `json:"video_duration_seconds,omitempty"`
+	OriginalModel            string                 `json:"original_model,omitempty"`
+	VideoBillingSettlementID string                 `json:"video_billing_settlement_id,omitempty"`
+	ReferenceVideoBilling    *VideoReferenceBilling `json:"reference_video_billing,omitempty"`
+	Diagnostic               json.RawMessage        `json:"diagnostic,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),
@@ -899,7 +926,11 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		if !isImage {
 			ObserveVideoDiagnosticResponse(c.Request.Context(), respBody)
 		}
-		writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
+		if c.GetBool(VideoCaptureResponseContextKey) {
+			c.Set(videoCapturedResponseKey, capturedVideoResponse{response: resp, body: respBody})
+		} else {
+			writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
+		}
 	}
 	writeTiming.End(nil, zap.Int("body_bytes", len(respBody)))
 	resultModel := requestModel
@@ -1387,6 +1418,7 @@ func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMedi
 		meta.ResponseID = extractGrokMediaVideoRequestID(responseBody)
 		meta.VideoResolution = requestInfo.Resolution
 		meta.VideoDurationSeconds = requestInfo.DurationSeconds
+		meta.VideoFailed = isTerminalVideoFailure(gjson.GetBytes(responseBody, "status").String())
 	case GrokMediaEndpointVideoStatus:
 		status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "status").String()))
 		meta.VideoFailed = status == "failed" || status == "expired" || status == "canceled" || status == "cancelled"

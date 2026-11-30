@@ -361,6 +361,11 @@ func prepareVideoAccountModel(c *gin.Context, account *Account, endpoint GrokMed
 			provider = PlatformSeedance
 		}
 		endpoint, body, contentType, err = ConvertUnifiedVideoRequest(provider, mappedType, mapped)
+		if err == nil && len(input.verifiedReferenceURLs) > 0 {
+			if validationErr := validateNativeVideoReferences(body, contentType, input.verifiedReferenceURLs); validationErr != nil {
+				err = &GrokMediaInputValidationError{Reason: validationErr.Error()}
+			}
+		}
 		return endpoint, body, contentType, upstream, err
 	}
 	if routed {
