@@ -100,6 +100,8 @@ func newUsageSettlementSnapshot(cmd *UsageBillingCommand, u *UsageLog, p *postUs
 		UserAgent: u.UserAgent, IPAddress: u.IPAddress, SessionID: u.SessionID,
 		ImageCount: u.ImageCount, ImageSize: u.ImageSize, ImageInputSize: u.ImageInputSize, ImageOutputSize: u.ImageOutputSize,
 		ImageSizeSource: u.ImageSizeSource, ImageSizeBreakdown: u.ImageSizeBreakdown, MediaType: u.MediaType, HasImageGeneration: u.HasImageGeneration,
+		VideoCount: u.VideoCount, VideoResolution: u.VideoResolution, VideoDurationSeconds: u.VideoDurationSeconds,
+		ReferenceVideoDurationMs: u.ReferenceVideoDurationMs, ReferenceVideoCost: u.ReferenceVideoCost,
 		CreatedAt: u.CreatedAt,
 	}
 	if v.UserAgent != nil {

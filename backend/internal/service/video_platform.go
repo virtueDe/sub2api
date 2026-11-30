@@ -32,6 +32,10 @@ const (
 
 func IsVideoPlatform(platform string) bool { return domain.IsVideoPlatform(platform) }
 
+func supportsReferenceVideoPricing(platform string) bool {
+	return IsVideoPlatform(platform) || platform == PlatformGrok || platform == PlatformComposite || platform == PlatformOpenAI
+}
+
 func IsProviderVideoTask(key string) bool {
 	for _, prefix := range []string{"seedance:", "wan:", "kling:", "sora:"} {
 		if strings.HasPrefix(key, prefix) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -1207,6 +1208,14 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 		}
 		if strings.TrimSpace(out[i].Platform) == "" {
 			out[i].Platform = platform
+		}
+		if price := out[i].ReferenceVideoPricePerSecond; price != nil {
+			if !supportsReferenceVideoPricing(platform) || out[i].BillingMode == BillingModeImage {
+				return nil, infraerrors.BadRequest("REFERENCE_VIDEO_PRICE_UNSUPPORTED", "reference video pricing requires a video-capable group and a video model")
+			}
+			if *price < 0 || math.IsNaN(*price) || math.IsInf(*price, 0) {
+				return nil, infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_PRICE", "reference video price per second must be finite and non-negative")
+			}
 		}
 		for j := range out[i].Models {
 			out[i].Models[j] = strings.TrimSpace(out[i].Models[j])

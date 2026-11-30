@@ -425,10 +425,12 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/api/v1/services/aigc/video-generation/video-synthesis", bodyLimit, h.OpenAIGateway.NativeVideoTasks("wan_create"))
 	rootRoute(http.MethodPost, "/api/v1/services/aigc/image2video/video-synthesis", bodyLimit, h.OpenAIGateway.NativeVideoTasks("wan_image_create"))
 	rootRoute(http.MethodGet, "/api/v1/tasks/:request_id", bodyLimit, h.OpenAIGateway.NativeVideoTasks("wan_status"))
-	for _, action := range []string{"text", "image"} {
-		path := "/v1/videos/" + action + "2video"
-		rootRoute(http.MethodPost, path, bodyLimit, h.OpenAIGateway.NativeVideoTasks(service.GrokMediaEndpoint("kling_"+action+"_create")))
-		rootRoute(http.MethodGet, path+"/:request_id", bodyLimit, h.OpenAIGateway.NativeVideoTasks(service.GrokMediaEndpoint("kling_"+action+"_status")))
+	for _, kling := range []struct{ action, path string }{
+		{"text", "text2video"}, {"image", "image2video"}, {"omni", "omni-video"},
+	} {
+		path := "/v1/videos/" + kling.path
+		rootRoute(http.MethodPost, path, bodyLimit, h.OpenAIGateway.NativeVideoTasks(service.GrokMediaEndpoint("kling_"+kling.action+"_create")))
+		rootRoute(http.MethodGet, path+"/:request_id", bodyLimit, h.OpenAIGateway.NativeVideoTasks(service.GrokMediaEndpoint("kling_"+kling.action+"_status")))
 	}
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))

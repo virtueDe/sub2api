@@ -4,6 +4,8 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,11 +30,11 @@ func (r *providerVideoUsageLogs) Create(_ context.Context, log *service.UsageLog
 }
 
 func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
-	for _, tc := range []struct{ platform, model, create, pending, path, failed, completed string }{
-		{service.PlatformSeedance, "seedance-public", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"running"}`, "/contents/generations/tasks", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"succeeded","content":{"video_url":"https://media.example.test/result.mp4"}}`},
-		{service.PlatformWan, "wan2.6-t2v", `{"output":{"task_id":"job-1","task_status":"PENDING"}}`, `{"output":{"task_id":"job-1","task_status":"RUNNING"}}`, "/services/aigc/video-generation/video-synthesis", `{"output":{"task_id":"job-1","task_status":"FAILED"}}`, `{"output":{"task_id":"job-1","task_status":"SUCCEEDED","video_url":"https://media.example.test/result.mp4"}}`},
-		{service.PlatformKling, "kling-v2-6", `{"code":0,"data":{"task_id":"job-1","task_status":"submitted"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"processing"}}`, "/videos/text2video", `{"code":0,"data":{"task_id":"job-1","task_status":"failed"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"succeed","task_result":{"videos":[{"url":"https://media.example.test/result.mp4"}]}}}`},
-		{service.PlatformSora, "sora-2", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"in_progress"}`, "/videos", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"completed"}`},
+	for _, tc := range []struct{ platform, model, create, pending, path, failed, completed, referencePath string }{
+		{service.PlatformSeedance, "seedance-public", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"running"}`, "/contents/generations/tasks", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"succeeded","content":{"video_url":"https://media.example.test/result.mp4"}}`, "content.0.video_url.url"},
+		{service.PlatformWan, "wan2.6-t2v", `{"output":{"task_id":"job-1","task_status":"PENDING"}}`, `{"output":{"task_id":"job-1","task_status":"RUNNING"}}`, "/services/aigc/video-generation/video-synthesis", `{"output":{"task_id":"job-1","task_status":"FAILED"}}`, `{"output":{"task_id":"job-1","task_status":"SUCCEEDED","video_url":"https://media.example.test/result.mp4"}}`, "input.media.0.url"},
+		{service.PlatformKling, "kling-v2-6", `{"code":0,"data":{"task_id":"job-1","task_status":"submitted"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"processing"}}`, "/videos/omni-video", `{"code":0,"data":{"task_id":"job-1","task_status":"failed"}}`, `{"code":0,"data":{"task_id":"job-1","task_status":"succeed","task_result":{"videos":[{"url":"https://media.example.test/result.mp4"}]}}}`, "video_list.0.video_url"},
+		{service.PlatformSora, "sora-2", `{"id":"job-1","status":"queued"}`, `{"id":"job-1","status":"in_progress"}`, "/videos", `{"id":"job-1","status":"failed"}`, `{"id":"job-1","status":"completed"}`, "input_reference"},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
 			h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false, tc.platform)
@@ -62,6 +64,7 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 						field = "model_name"
 					}
 					require.Equal(t, tc.model, gjson.GetBytes(payload, field).String())
+					require.Equal(t, testReferenceVideoDataURL(), gjson.GetBytes(payload, tc.referencePath).String())
 				} else {
 					require.Equal(t, owner, id)
 				}
@@ -72,11 +75,15 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 				key, _ := middleware.GetAPIKeyFromContext(c)
 				key.Group.Platform = tc.platform
 				key.Group.RateMultiplier = 1
-				price := 0.1
-				key.Group.ModelPricing = []service.ChannelModelPricing{{Platform: tc.platform, Models: []string{tc.model}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price}}
+				price, referencePrice := 0.1, 0.04
+				key.Group.ModelPricing = []service.ChannelModelPricing{{Platform: tc.platform, Models: []string{tc.model}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price, ReferenceVideoPricePerSecond: &referencePrice}}
 				body := ""
 				if method == http.MethodPost {
-					body = `{"model":"` + tc.model + `","prompt":"waves","seconds":20,"size":"1280x720"}`
+					reference := `"reference_videos":["` + testReferenceVideoDataURL() + `"]`
+					if tc.platform == service.PlatformSora {
+						reference = `"input_reference":"` + testReferenceVideoDataURL() + `"`
+					}
+					body = `{"model":"` + tc.model + `","prompt":"waves","seconds":20,"size":"1280x720",` + reference + `}`
 				}
 				c.Request = httptest.NewRequest(method, "/v1/videos", strings.NewReader(body))
 				c.Request = c.Request.WithContext(service.WithImageDiagnosticSettings(c.Request.Context(), settings))
@@ -167,7 +174,9 @@ func TestProviderVideoUnifiedLifecycleAndOwnership(t *testing.T) {
 			require.Len(t, logs.logs, 1)
 			require.Len(t, bindings.billed, 1)
 			require.Equal(t, service.StableGrokVideoBillingRequestID(taskKey), logs.logs[0].RequestID)
-			require.InDelta(t, 0.1, logs.logs[0].ActualCost, 1e-12)
+			require.InDelta(t, 0.17, logs.logs[0].ActualCost, 1e-12)
+			require.NotNil(t, logs.logs[0].ReferenceVideoDurationMs)
+			require.EqualValues(t, 1750, *logs.logs[0].ReferenceVideoDurationMs)
 			require.Equal(t, string(service.BillingModePerRequest), *logs.logs[0].BillingMode)
 			detail := logs.logs[0].ImageGeneration
 			require.NotNil(t, detail)
@@ -247,6 +256,31 @@ func TestProviderVideoRejectsMissingPricingBeforeSubmission(t *testing.T) {
 	slots.assertReleased(t)
 }
 
+// Single 1.75-second video sample for request and settlement tests.
+func testReferenceVideoDataURL() string {
+	box := func(kind string, payload []byte) []byte {
+		head := binary.BigEndian.AppendUint32(nil, uint32(len(payload)+8))
+		return append(append(head, kind...), payload...)
+	}
+	words := func(values ...uint32) []byte {
+		var data []byte
+		for _, value := range values {
+			data = binary.BigEndian.AppendUint32(data, value)
+		}
+		return data
+	}
+	stts := box("stts", words(0, 1, 1, 1750))
+	stsz := box("stsz", words(0, 1, 1))
+	mdhd := box("mdhd", words(0, 0, 0, 1000, 1750, 0))
+	hdlr := box("hdlr", append(words(0, 0), "vide"...))
+	info := box("minf", box("stbl", append(stts, stsz...)))
+	track := box("trak", box("mdia", append(append(mdhd, hdlr...), info...)))
+	data := box("ftyp", []byte("isom\x00\x00\x00\x00"))
+	data = append(data, box("mdat", []byte{1})...)
+	data = append(data, box("moov", track)...)
+	return "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(data)
+}
+
 func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 	for _, platform := range []string{service.PlatformSeedance, service.PlatformWan, service.PlatformKling, service.PlatformSora} {
 		t.Run(platform, func(t *testing.T) {
@@ -258,7 +292,8 @@ func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 			billing := &service.BillingService{}
 			h.gatewayService = service.NewOpenAIGatewayService(repo, logs, nil, nil, nil, nil, bindings, h.cfg, nil, service.NewConcurrencyService(slots), billing, nil, nil, upstream,
 				&service.DeferredService{}, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
-			body := `{"model":"omni-1.2-flash","prompt":"waves","duration":"8s","reference_images":[{"url":"https://example.com/a.png","role":"first_frame"}],"aspect_ratio":"9:16","custom_options":{"camera":"orbit"}}`
+			ref := testReferenceVideoDataURL()
+			body := `{"model":"omni-1.2-flash","prompt":"waves","duration":"8s","reference_images":[{"url":"https://example.com/a.png","role":"first_frame"}],"reference_videos":[{"url":"` + ref + `"},"` + ref + `"],"aspect_ratio":"9:16","custom_options":{"camera":"orbit"}}`
 			statusBody := `{"id":"task-1","status":"in_progress","progress":17,"media_id":"media-1"}`
 			upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
 				require.Equal(t, int64(1), id)
@@ -284,8 +319,11 @@ func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 				c, w := grokMediaSlotContext(context.Background(), method == http.MethodPost)
 				key, _ := middleware.GetAPIKeyFromContext(c)
 				key.Group.Platform, key.Group.RateMultiplier = platform, 1
-				price := 0.2
-				key.Group.ModelPricing = []service.ChannelModelPricing{{Platform: platform, Models: []string{"omni-1.2-flash"}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price}}
+				price, referencePrice := 0.2, 0.04
+				if method != http.MethodPost {
+					price, referencePrice = 0.9, 0
+				}
+				key.Group.ModelPricing = []service.ChannelModelPricing{{Platform: platform, Models: []string{"omni-1.2-flash"}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price, ReferenceVideoPricePerSecond: &referencePrice}}
 				payload := ""
 				if method == http.MethodPost {
 					payload = body
@@ -296,6 +334,15 @@ func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 				return c, w
 			}
 			c, w := contextFor(http.MethodPost, "", "")
+			c.Request.URL.RawQuery = "quote=true"
+			h.ProviderVideos(c)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.EqualValues(t, 3500, gjson.Get(w.Body.String(), "reference_video_duration_ms").Int())
+			require.InDelta(t, 0.14, gjson.Get(w.Body.String(), "reference_video_cost_usd").Float(), 1e-12)
+			require.InDelta(t, 0.34, gjson.Get(w.Body.String(), "estimated_total_cost_usd").Float(), 1e-12)
+			require.Zero(t, upstream.calls)
+			require.Empty(t, bindings.pending)
+			c, w = contextFor(http.MethodPost, "", "")
 			h.ProviderVideos(c)
 			require.Equal(t, 200, w.Code, w.Body.String())
 			id := gjson.Get(w.Body.String(), "id").String()
@@ -327,7 +374,11 @@ func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 				require.Equal(t, "https://cdn.example/video.mp4", gjson.Get(w.Body.String(), "output.0.url").String())
 			}
 			require.Len(t, logs.logs, 1)
-			require.InDelta(t, 0.2, logs.logs[0].ActualCost, 1e-12)
+			require.InDelta(t, 0.34, logs.logs[0].ActualCost, 1e-12)
+			require.NotNil(t, logs.logs[0].ReferenceVideoDurationMs)
+			require.EqualValues(t, 3500, *logs.logs[0].ReferenceVideoDurationMs)
+			require.NotNil(t, logs.logs[0].ReferenceVideoCost)
+			require.InDelta(t, 0.14, *logs.logs[0].ReferenceVideoCost, 1e-12)
 			statusBody = `{"id":"task-1","status":"completed","progress":100}`
 			c, w = contextFor(http.MethodGet, id, "/content")
 			c.Request.Header.Set("Range", "bytes=0-3")

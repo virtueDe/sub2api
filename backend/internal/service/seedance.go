@@ -159,6 +159,11 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 			return nil, fmt.Errorf("seedance create response missing task ID")
 		}
 		result.ResponseID = SeedanceTaskKey(id)
+		result.VideoFailed = isTerminalVideoFailure(gjson.GetBytes(responseBody, "status").String())
+	}
+	if endpoint == SeedanceEndpointDelete {
+		status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "status").String()))
+		result.VideoFailed = status == "canceled" || status == "cancelled"
 	}
 	if endpoint == SeedanceEndpointStatus {
 		result.ResponseID = taskID

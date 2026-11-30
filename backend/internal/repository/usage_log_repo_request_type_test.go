@@ -87,6 +87,8 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // video_count
 			sqlmock.AnyArg(), // video_resolution
 			sqlmock.AnyArg(), // video_duration_seconds
+			nil,              // reference_video_duration_ms
+			nil,              // reference_video_cost
 			sqlmock.AnyArg(), // service_tier
 			sqlmock.AnyArg(), // reasoning_effort
 			sqlmock.AnyArg(), // requested_reasoning_effort
@@ -185,6 +187,8 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(), // video_count
 			sqlmock.AnyArg(), // video_resolution
 			sqlmock.AnyArg(), // video_duration_seconds
+			nil,              // reference_video_duration_ms
+			nil,              // reference_video_cost
 			serviceTier,
 			sqlmock.AnyArg(), // reasoning_effort
 			sqlmock.AnyArg(), // requested_reasoning_effort
@@ -950,9 +954,11 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{Valid: true, String: "3840x2160"},
 			sql.NullString{Valid: true, String: "output"},
 			sql.NullString{Valid: true, String: `{"4K":2}`},
-			0,                // video_count
-			sql.NullString{}, // video_resolution
-			sql.NullInt64{},  // video_duration_seconds
+			0,                 // video_count
+			sql.NullString{},  // video_resolution
+			sql.NullInt64{},   // video_duration_seconds
+			sql.NullInt64{},   // reference_video_duration_ms
+			sql.NullFloat64{}, // reference_video_cost
 			sql.NullString{},
 			sql.NullString{},
 			sql.NullString{},
@@ -1029,13 +1035,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},
 			0,
 			sql.NullString{},
-			sql.NullString{}, // image_input_size
-			sql.NullString{}, // image_output_size
-			sql.NullString{}, // image_size_source
-			sql.NullString{}, // image_size_breakdown
-			0,                // video_count
-			sql.NullString{}, // video_resolution
-			sql.NullInt64{},  // video_duration_seconds
+			sql.NullString{},  // image_input_size
+			sql.NullString{},  // image_output_size
+			sql.NullString{},  // image_size_source
+			sql.NullString{},  // image_size_breakdown
+			0,                 // video_count
+			sql.NullString{},  // video_resolution
+			sql.NullInt64{},   // video_duration_seconds
+			sql.NullInt64{},   // reference_video_duration_ms
+			sql.NullFloat64{}, // reference_video_cost
 			sql.NullString{Valid: true, String: "priority"},
 			sql.NullString{},
 			sql.NullString{},
@@ -1095,13 +1103,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},
 			0,
 			sql.NullString{},
-			sql.NullString{}, // image_input_size
-			sql.NullString{}, // image_output_size
-			sql.NullString{}, // image_size_source
-			sql.NullString{}, // image_size_breakdown
-			0,                // video_count
-			sql.NullString{}, // video_resolution
-			sql.NullInt64{},  // video_duration_seconds
+			sql.NullString{},  // image_input_size
+			sql.NullString{},  // image_output_size
+			sql.NullString{},  // image_size_source
+			sql.NullString{},  // image_size_breakdown
+			0,                 // video_count
+			sql.NullString{},  // video_resolution
+			sql.NullInt64{},   // video_duration_seconds
+			sql.NullInt64{},   // reference_video_duration_ms
+			sql.NullFloat64{}, // reference_video_cost
 			sql.NullString{Valid: true, String: "flex"},
 			sql.NullString{},
 			sql.NullString{},
@@ -1162,13 +1172,15 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},
 			0,
 			sql.NullString{},
-			sql.NullString{}, // image_input_size
-			sql.NullString{}, // image_output_size
-			sql.NullString{}, // image_size_source
-			sql.NullString{}, // image_size_breakdown
-			0,                // video_count
-			sql.NullString{}, // video_resolution
-			sql.NullInt64{},  // video_duration_seconds
+			sql.NullString{},  // image_input_size
+			sql.NullString{},  // image_output_size
+			sql.NullString{},  // image_size_source
+			sql.NullString{},  // image_size_breakdown
+			0,                 // video_count
+			sql.NullString{},  // video_resolution
+			sql.NullInt64{},   // video_duration_seconds
+			sql.NullInt64{},   // reference_video_duration_ms
+			sql.NullFloat64{}, // reference_video_cost
 			sql.NullString{Valid: true, String: "priority"},
 			sql.NullString{},
 			sql.NullString{},
