@@ -54,7 +54,7 @@ func reserveVideoBilling(
 	noop := func() {}
 	metered := req.ReferenceVideoBilling != nil && req.ReferenceVideoBilling.DurationMilliseconds > 0
 	if cfg == nil || cfg.RunMode == config.RunModeSimple ||
-		(!cfg.Database.ImageBillingReservationEnabled && !(metered && cfg.Database.DurableUsageQuota())) {
+		(!cfg.Database.ImageBillingReservationEnabled && (!metered || !cfg.Database.DurableUsageQuota())) {
 		return ctx, noop, nil
 	}
 	if UsageSettlementFromContext(ctx) != "" {
