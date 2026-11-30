@@ -169,7 +169,7 @@ export default {
     announcements: 'Announcements',
     apiKeys: 'API Keys',
     aiCreationStudio: 'AI Creation Studio',
-    imageGeneration: 'Image Generation',
+    imageGeneration: 'Image/Video Generation',
     batchImage: 'Batch Images',
     usage: 'Usage',
     ranking: 'Today\'s Ranking',
