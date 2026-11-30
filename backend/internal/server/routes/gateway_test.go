@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/imagefilestore"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -491,4 +493,61 @@ func TestGatewayRoutesOpenAICountTokensPathIsRegistered(t *testing.T) {
 
 	router.ServeHTTP(w, req)
 	require.NotEqual(t, http.StatusNotFound, w.Code)
+}
+
+func TestStudioVideoAssetRouteRejectsOtherGroupAndIgnoresClaimedGroup(t *testing.T) {
+	router := newGatewayRoutesTestRouter(service.PlatformKling)
+	req := httptest.NewRequest(http.MethodPost, "/v1/studio/video-assets?group_id=64", strings.NewReader("file"))
+	req.Header.Set("X-Group-ID", "64")
+	req.Header.Set("Content-Type", "image/png")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+}
+
+func TestStudioVideoAssetRouteServesStoredMedia(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	const path = "/v1/studio/video-assets"
+	cfg := &config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20, TextMaxBodySize: 1 << 20}}
+	local := imagefilestore.New(t.TempDir(), "test-secret", nil, nil)
+	storage := local.Storage(imagefilestore.Policy{
+		BaseURL: "https://studio.example.com", MaxBytes: 1 << 20, Retention: time.Hour,
+	})
+	gateway := service.NewOpenAIGatewayServiceWithImageURLProxy(
+		nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, storage, nil,
+	)
+	RegisterGatewayRoutes(router, &handler.Handlers{
+		Gateway:       &handler.GatewayHandler{},
+		OpenAIGateway: handler.NewOpenAIGatewayHandler(gateway, nil, nil, nil, nil, nil, nil, nil, cfg),
+		AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+	}, func(c *gin.Context) {
+		if c.GetHeader("Authorization") != "Bearer sdj-test-key" {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		groupID := int64(64)
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{GroupID: &groupID})
+		c.Next()
+	}, nil, nil, nil, nil, nil, cfg)
+
+	image := "\x89PNG\r\n\x1a\n"
+	unauthenticated := httptest.NewRecorder()
+	router.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodPost, path, strings.NewReader(image)))
+	require.Equal(t, http.StatusUnauthorized, unauthenticated.Code)
+
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(image))
+	req.Header.Set("Authorization", "Bearer sdj-test-key")
+	req.Header.Set("Content-Type", "image/png")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+
+	var payload struct{ URL string }
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+	download := httptest.NewRecorder()
+	local.ServeHTTP(download, httptest.NewRequest(http.MethodGet, payload.URL, nil))
+	require.Equal(t, http.StatusOK, download.Code)
+	require.Equal(t, image, download.Body.String())
 }

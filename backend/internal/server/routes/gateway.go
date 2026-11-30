@@ -228,6 +228,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.Use(imageMemory)
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	gateway.POST("/studio/video-assets", h.OpenAIGateway.UploadStudioVideoAsset)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
