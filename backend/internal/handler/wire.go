@@ -141,6 +141,10 @@ func ProvideOpenAIGatewayHandler(
 	cfg *config.Config,
 	coordinator *securityaudit.Coordinator,
 	compositeResolver *service.CompositeRouteResolver,
+	videoTasks service.VideoTaskRepository,
+	accounts service.AccountRepository,
+	groups service.GroupRepository,
+	subscriptions *service.SubscriptionService,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
@@ -148,6 +152,8 @@ func ProvideOpenAIGatewayHandler(
 	h.compositeResolver = compositeResolver
 	h.securityAuditCoordinator = coordinator
 	h.grokMediaEligibilityProber = grokQuotaService
+	h.videoTasks = videoTasks
+	StartVideoTaskPoller(h, accounts, groups, subscriptions)
 	return h
 }
 

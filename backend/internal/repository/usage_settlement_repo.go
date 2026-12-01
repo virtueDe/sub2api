@@ -158,6 +158,9 @@ func (r *usageBillingRepository) ApplySettlement(ctx context.Context, ref servic
 		if err = r.applyUsageBillingEffects(ctx, tx, &command, result); err != nil {
 			return nil, nil, err
 		}
+		if err = recordVideoTaskCharge(ctx, tx, &snapshot.Command); err != nil {
+			return nil, nil, err
+		}
 		// Transactional outbox survives process loss before cache invalidation.
 		if _, err = tx.ExecContext(ctx, `SELECT enqueue_auth_cache_invalidation(key) FROM api_keys WHERE id=$1`, snapshot.Command.APIKeyID); err != nil {
 			return nil, nil, err

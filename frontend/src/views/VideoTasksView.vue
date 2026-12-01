@@ -1,0 +1,350 @@
+<template>
+  <AppLayout>
+    <div class="space-y-4">
+      <form class="card flex flex-wrap items-end gap-3 p-4" @submit.prevent="search">
+        <label class="min-w-40 flex-1">
+          <span class="input-label">{{ t('videoTasks.taskId') }}</span>
+          <input v-model.trim="taskId" class="input" type="search" autocomplete="off" />
+        </label>
+        <label class="min-w-36 flex-1">
+          <span class="input-label">{{ t('videoTasks.model') }}</span>
+          <Select v-model="model" :aria-label="t('videoTasks.model')" :options="modelOptions" searchable />
+        </label>
+        <label class="min-w-36 flex-1">
+          <span class="input-label">{{ t('videoTasks.group') }}</span>
+          <Select v-model="group" :aria-label="t('videoTasks.group')" :options="groupOptions" searchable />
+        </label>
+        <label class="min-w-36 flex-1">
+          <span class="input-label">{{ t('videoTasks.status') }}</span>
+          <Select v-model="status" :aria-label="t('videoTasks.status')" :options="statusOptions" />
+        </label>
+        <div>
+          <span class="input-label">{{ t('videoTasks.timeRange') }}</span>
+          <DateRangePicker v-model:start-date="startDate" v-model:end-date="endDate" />
+        </div>
+        <div class="flex gap-2">
+          <button type="submit" class="btn btn-primary">{{ t('common.search') }}</button>
+          <button type="button" class="btn btn-secondary" @click="reset">{{ t('common.reset') }}</button>
+        </div>
+      </form>
+
+      <div class="card">
+        <div class="overflow-x-auto">
+          <table class="w-full whitespace-nowrap text-left text-sm">
+            <thead class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-gray-400">
+              <tr>
+                <th scope="col" class="px-4 py-3">#</th>
+                <th v-for="column in columns" :key="column" scope="col" class="px-4 py-3 font-medium">
+                  {{ t(`videoTasks.${column}`) }}
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-dark-700" :aria-busy="loading">
+              <tr v-if="loadError || rows.length === 0">
+                <td :colspan="columns.length + 1" class="px-4 py-10 text-center text-gray-500" aria-live="polite">
+                  {{ loadError ? t('videoTasks.loadError') : loading ? t('common.loading') : t('videoTasks.empty') }}
+                </td>
+              </tr>
+              <tr v-for="(row, index) in rows" v-else :key="row.id" class="hover:bg-gray-50 dark:hover:bg-dark-800">
+                <td class="px-4 py-3 text-gray-500 tabular-nums">{{ (page - 1) * pageSize + index + 1 }}</td>
+                <td v-if="admin" class="px-4 py-3">
+                  <span class="block max-w-36 truncate" :title="row.owner">{{ row.owner || row.user_id }}</span>
+                </td>
+                <td class="px-4 py-3">{{ formatDateTime(row.submitted_at) }}</td>
+                <td class="px-4 py-3">{{ row.status === 'succeeded' && row.finished_at ? formatDateTime(row.finished_at) : '—' }}</td>
+                <td class="px-4 py-3">
+                  <span class="block max-w-44 truncate font-mono text-xs" :title="row.task_id">{{ row.task_id }}</span>
+                </td>
+                <td class="px-4 py-3 tabular-nums">{{ elapsed(row) }}</td>
+                <td class="px-4 py-3">
+                  <span class="inline-flex items-center gap-1.5" :class="statusColors[row.status]">
+                    <span class="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true"></span>
+                    {{ t(`videoTasks.${row.status}`) }}
+                  </span>
+                </td>
+                <td class="px-4 py-3 tabular-nums">
+                  <span v-if="row.status === 'in_progress' && row.estimated_cost !== null" class="mr-1 text-xs text-gray-500">
+                    {{ t('videoTasks.estimated') }}
+                  </span>
+                  {{ charge(row) }}
+                </td>
+                <td class="px-4 py-3">
+                  <div v-if="row.progress !== null" class="flex items-center gap-2 tabular-nums">
+                    <div class="h-1.5 w-16 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
+                      role="progressbar" :aria-label="t('videoTasks.progress')" :aria-valuenow="row.progress">
+                      <div class="h-full rounded-full bg-primary-500" :style="{ width: `${row.progress}%` }"></div>
+                    </div>
+                    {{ row.progress }}%
+                  </div>
+                  <span v-else>—</span>
+                </td>
+                <td class="px-4 py-3">
+                  <button type="button" class="font-medium text-primary-600 hover:underline dark:text-primary-400"
+                    @click="openDetail(row.id)">{{ t('videoTasks.details') }}</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <Pagination v-if="total > 0" :total="total" :page="page" :page-size="pageSize"
+          @update:page="changePage" @update:page-size="changePageSize" />
+      </div>
+    </div>
+
+    <BaseDialog :show="detailOpen" :title="t('videoTasks.details')" width="wide" @close="closeDetail">
+      <div v-if="detailLoading" class="py-4 text-sm text-gray-500" role="status">{{ t('common.loading') }}</div>
+      <p v-else-if="detailError" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ t('videoTasks.loadError') }}</p>
+      <div v-else-if="selected" class="space-y-4 text-sm">
+        <dl class="grid grid-cols-2 gap-3">
+          <div class="col-span-2"><dt class="text-gray-500">{{ t('videoTasks.taskId') }}</dt><dd class="break-all font-mono">{{ selected.task_id }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('videoTasks.model') }}</dt><dd class="break-words">{{ selected.model || '—' }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('videoTasks.group') }}</dt><dd class="break-words">{{ selected.group_name || '—' }}</dd></div>
+          <div v-if="selected.estimated_cost !== null"><dt class="text-gray-500">{{ t('videoTasks.estimated') }}</dt><dd>{{ money(selected.estimated_cost) }}</dd></div>
+          <div><dt class="text-gray-500">{{ t('videoTasks.cost') }}</dt><dd>{{ charge(selected) }}</dd></div>
+        </dl>
+        <p v-if="!selected.detail" class="text-gray-500">{{ t('videoTasks.detailExpired') }}</p>
+        <template v-else>
+          <div v-for="section in prompts" :key="section.key">
+            <h3 class="mb-1 font-medium">{{ t(`videoTasks.${section.key}`) }}</h3>
+            <div class="max-h-40 space-y-2 overflow-auto rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+              <p v-for="(prompt, index) in section.values" :key="index" class="whitespace-pre-wrap break-words">{{ prompt }}</p>
+              <p v-if="section.values.length === 0">—</p>
+            </div>
+          </div>
+          <div v-for="section in links" :key="section.key">
+            <h3 class="mb-1 font-medium">{{ t(`videoTasks.${section.key}`) }}</h3>
+            <ul v-if="section.values.length" class="max-h-36 space-y-1 overflow-auto">
+              <li v-for="url in section.values" :key="url">
+                <a :href="url" target="_blank" rel="noopener noreferrer" class="break-all text-primary-600 hover:underline dark:text-primary-400">{{ url }}</a>
+              </li>
+            </ul>
+            <button v-else-if="section.key === 'results' && selected.can_download" type="button" class="btn btn-secondary"
+              :disabled="downloading" @click="downloadVideo">{{ t('videoTasks.download') }}</button>
+            <p v-else>—</p>
+          </div>
+          <p v-if="downloadError" class="text-red-600 dark:text-red-400" role="alert">{{ t('videoTasks.downloadError') }}</p>
+          <div v-if="selected.detail.failure">
+            <h3 class="mb-1 font-medium">{{ t('videoTasks.failure') }}</h3>
+            <p class="break-words">{{ selected.detail.failure }}</p>
+          </div>
+        </template>
+      </div>
+    </BaseDialog>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { saveAs } from 'file-saver'
+import { videoTasksAPI, type VideoTask, type VideoTaskFilters, type VideoTaskOptions, type VideoTaskStatus } from '@/api/videoTasks'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import Select from '@/components/common/Select.vue'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { formatDateTime } from '@/utils/format'
+import { sanitizeUrl } from '@/utils/url'
+
+const props = defineProps<{ admin: boolean }>()
+const { t } = useI18n()
+const api = computed(() => videoTasksAPI(props.admin))
+const columns = computed(() => [
+  ...(props.admin ? ['owner'] : []), 'submittedAt', 'finishedAt', 'taskId', 'elapsed', 'status', 'cost', 'progress', 'details'
+])
+const statusColors = {
+  in_progress: 'text-blue-700 dark:text-blue-400',
+  succeeded: 'text-green-700 dark:text-green-400',
+  failed: 'text-red-700 dark:text-red-400'
+}
+
+const taskId = ref('')
+const model = ref<string | null>(null)
+const group = ref<number | null>(null)
+const status = ref<VideoTaskStatus | null>(null)
+const startDate = ref('')
+const endDate = ref('')
+const page = ref(1)
+const pageSize = ref(getPersistedPageSize())
+const total = ref(0)
+const filters = ref<Omit<VideoTaskFilters, 'page' | 'page_size'>>({})
+const options = ref<VideoTaskOptions>({ models: [], groups: [] })
+const rows = ref<VideoTask[]>([])
+const loading = ref(false)
+const loadError = ref(false)
+const now = ref(Date.now())
+let listRequest: AbortController | undefined
+let optionsRequest: AbortController | undefined
+let timer: ReturnType<typeof setInterval> | undefined
+
+const modelOptions = computed(() => [
+  { value: null, label: t('videoTasks.allModels') },
+  ...options.value.models.map(value => ({ value, label: value }))
+])
+const groupOptions = computed(() => [
+  { value: null, label: t('videoTasks.allGroups') },
+  ...options.value.groups.map(({ id, name }) => ({ value: id, label: name || String(id) }))
+])
+const statusOptions = computed(() => [
+  { value: null, label: t('videoTasks.allStatuses') },
+  ...(Object.keys(statusColors) as VideoTaskStatus[]).map(value => ({ value, label: t(`videoTasks.${value}`) }))
+])
+
+async function load(quiet = false) {
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
+  if (!quiet) {
+    loading.value = true
+    loadError.value = false
+    rows.value = []
+  }
+  try {
+    const data = await api.value.list({ ...filters.value, page: page.value, page_size: pageSize.value }, request.signal)
+    if (request.signal.aborted) return
+    rows.value = data.items
+    total.value = data.total
+    now.value = Date.now()
+    loadError.value = false
+  } catch {
+    if (!request.signal.aborted && !quiet) loadError.value = true
+  } finally {
+    if (listRequest === request) {
+      listRequest = undefined
+      loading.value = false
+    }
+  }
+}
+
+async function loadOptions() {
+  optionsRequest?.abort()
+  const request = new AbortController()
+  optionsRequest = request
+  try {
+    const data = await api.value.options(request.signal)
+    if (!request.signal.aborted) options.value = data
+  } catch {
+    // Keep filters already loaded. A new search retries the options request.
+  }
+}
+
+function search() {
+  filters.value = {
+    task_id: taskId.value || undefined, model: model.value || undefined, group_id: group.value ?? undefined,
+    status: status.value ?? undefined, start_date: startDate.value || undefined, end_date: endDate.value || undefined
+  }
+  page.value = 1
+  void load()
+  void loadOptions()
+}
+
+function reset() {
+  taskId.value = startDate.value = endDate.value = ''
+  model.value = group.value = status.value = null
+  search()
+}
+
+function changePage(value: number) {
+  page.value = value
+  void load()
+}
+
+function changePageSize(value: number) {
+  pageSize.value = value
+  changePage(1)
+}
+
+function elapsed(row: VideoTask) {
+  const end = row.finished_at ? Date.parse(row.finished_at) : now.value
+  const seconds = Math.max(0, Math.floor((end - Date.parse(row.submitted_at)) / 1000))
+  if (seconds < 60) return t('videoTasks.seconds', { count: seconds })
+  return t('videoTasks.minutesSeconds', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+}
+
+const money = (amount: number) => `$${amount.toFixed(8).replace(/(\.\d{2}.*?)0+$/, '$1')}`
+
+function charge(row: VideoTask) {
+  if (row.status === 'failed') return money(0)
+  if (row.status === 'succeeded') return row.actual_cost === null ? t('videoTasks.pendingBilling') : money(row.actual_cost)
+  return row.estimated_cost === null ? '—' : money(row.estimated_cost)
+}
+
+const detailOpen = ref(false)
+const detailLoading = ref(false)
+const detailError = ref(false)
+const selected = ref<VideoTask>()
+const downloading = ref(false)
+const downloadError = ref(false)
+let detailRequest: AbortController | undefined
+let downloadRequest: AbortController | undefined
+const prompts = computed(() => [
+  { key: 'original', values: selected.value?.detail?.original.prompts ?? [] },
+  { key: 'upstream', values: selected.value?.detail?.upstream.prompts ?? [] }
+])
+const links = computed(() => {
+  const detail = selected.value?.detail
+  const clean = (urls: string[]) => [...new Set(urls.map(url => sanitizeUrl(url)).filter(Boolean))]
+  const result = [{ key: 'references', values: clean([...(detail?.original.references ?? []), ...(detail?.upstream.references ?? [])]) }]
+  if (selected.value?.status === 'succeeded') result.push({ key: 'results', values: clean(detail?.results ?? []) })
+  return result
+})
+
+async function openDetail(id: number) {
+  closeDetail()
+  const request = new AbortController()
+  detailRequest = request
+  detailOpen.value = detailLoading.value = true
+  try {
+    const detail = await api.value.detail(id, request.signal)
+    if (!request.signal.aborted) selected.value = detail
+  } catch {
+    if (!request.signal.aborted) detailError.value = true
+  } finally {
+    if (!request.signal.aborted) detailLoading.value = false
+  }
+}
+
+function closeDetail() {
+  detailRequest?.abort()
+  downloadRequest?.abort()
+  detailOpen.value = detailError.value = downloadError.value = downloading.value = false
+  selected.value = undefined
+}
+
+async function downloadVideo() {
+  if (!selected.value) return
+  const task = selected.value
+  const request = new AbortController()
+  downloadRequest = request
+  downloading.value = true
+  downloadError.value = false
+  try {
+    const video = await api.value.download(task.id, request.signal)
+    if (!request.signal.aborted) saveAs(video, `${task.task_id}.mp4`)
+  } catch {
+    if (!request.signal.aborted) downloadError.value = true
+  } finally {
+    if (!request.signal.aborted) downloading.value = false
+  }
+}
+
+watch(() => props.admin, () => {
+  closeDetail()
+  options.value = { models: [], groups: [] }
+  reset()
+})
+onMounted(() => {
+  void load()
+  void loadOptions()
+  timer = setInterval(() => {
+    if (!document.hidden && !listRequest) void load(true)
+  }, 15000)
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  listRequest?.abort()
+  optionsRequest?.abort()
+  closeDetail()
+})
+</script>

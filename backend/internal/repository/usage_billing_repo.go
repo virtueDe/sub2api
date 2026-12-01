@@ -100,6 +100,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
+	if err := recordVideoTaskCharge(ctx, tx, cmd); err != nil {
+		return nil, err
+	}
 
 	commitStarted := time.Now()
 	err = tx.Commit()
@@ -303,6 +306,18 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		started := time.Now()
 		err := applySettlementPlatformQuota(ctx, tx, cmd)
 		recordBillingStage("platform_quota", started, err)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recordVideoTaskCharge(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+	if strings.HasPrefix(cmd.RequestID, "grok-video:") || strings.HasPrefix(cmd.RequestID, "settlement:video:") {
+		_, err := tx.ExecContext(ctx, `UPDATE video_tasks SET actual_cost=$4
+			WHERE billing_id=$1 AND api_key_id=$2 AND user_id=$3 AND actual_cost IS NULL`,
+			cmd.RequestID, cmd.APIKeyID, cmd.UserID, cmd.BalanceCost+cmd.SubscriptionCost)
 		return err
 	}
 	return nil

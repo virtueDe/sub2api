@@ -197,6 +197,7 @@ import signInIcon from '@/assets/icons/sign-in.svg?raw'
 import rankingIcon from '@/assets/icons/ranking.svg?raw'
 import aiStudioIcon from '@/assets/icons/aiStudio.svg?raw'
 import studioIcon from '@/assets/icons/studio.svg?raw'
+import videoIcon from '@/assets/icons/video.svg?raw'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
@@ -764,6 +765,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/studio/', label: t('nav.imageGeneration'), icon: null, iconSvg: studioIcon, external: true },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
+    { path: '/video-tasks', label: t('videoTasks.title'), icon: null, iconSvg: videoIcon },
     { path: '/ranking', label: t('nav.ranking'), icon: RankingIcon, featureFlag: flagDailyTokenRanking },
     { path: '/check-in', label: t('nav.checkin'), icon: SignInIcon, featureFlag: flagCheckin },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
@@ -878,6 +880,7 @@ const adminNavItems = computed((): NavItem[] => {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/video-tasks', label: t('videoTasks.title'), icon: null, iconSvg: videoIcon },
     { path: '/admin/daily-token-ranking-reward', label: t('nav.dailyTokenRankingReward'), icon: RankingIcon },
     { path: '/admin/check-in-records', label: t('nav.checkinRecords'), icon: SignInIcon, hideInSimpleMode: true },
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }

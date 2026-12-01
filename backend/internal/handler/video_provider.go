@@ -77,6 +77,9 @@ func (h *OpenAIGatewayHandler) ProviderVideos(c *gin.Context) {
 	if key, ok := middleware.GetAPIKeyFromContext(c); ok {
 		c.Request = c.Request.WithContext(service.WithVideoDiagnosticCapture(c.Request.Context(), key.UserID, c.GetHeader("Content-Type"), body))
 	}
+	if h.videoTasks != nil && c.Query("quote") != "true" {
+		c.Set(videoTaskOriginalKey, service.ParseVideoTaskInput(c.GetHeader("Content-Type"), body))
+	}
 	endpoint, prepared, contentType, err := service.PrepareVideoAPIRequest(c, videoGroupPlatform(c), body)
 	if err != nil {
 		h.errorResponse(c, 400, "invalid_request_error", err.Error())
@@ -91,7 +94,7 @@ func prepareProviderVideoBilling(ctx context.Context, h *OpenAIGatewayHandler, k
 	if result == nil || result.VideoCount <= 0 {
 		return nil
 	}
-	pending, err := h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskID, subject.UserID, key.ID)
+	pending, err := h.loadVideoTaskBilling(ctx, taskID, subject.UserID, key.ID)
 	if err != nil || pending == nil {
 		return nil
 	}

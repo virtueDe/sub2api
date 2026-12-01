@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -67,6 +68,31 @@ func grokMediaContentStatusResponse(body string) *http.Response {
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestForwardGrokMediaStatusHonorsBackgroundPollDeadline(t *testing.T) {
+	for _, background := range []bool{false, true} {
+		name := "client"
+		if background {
+			name = "background"
+		}
+		t.Run(name, func(t *testing.T) {
+			upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"status":"pending"}`)}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			c, _ := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1", nil)
+			deadline := time.Now().Add(time.Minute)
+			ctx, cancel := context.WithDeadline(c.Request.Context(), deadline)
+			defer cancel()
+			ctx = WithVideoTaskCapture(ctx, &VideoTaskCapture{BackgroundPoll: background})
+			_, err := svc.ForwardGrokMedia(ctx, c, grokMediaContentTestAccount(), GrokMediaEndpointVideoStatus, "task-1", nil, "")
+			require.NoError(t, err)
+			got, ok := upstream.request.Context().Deadline()
+			require.Equal(t, background, ok)
+			if background {
+				require.Equal(t, deadline, got)
+			}
+		})
 	}
 }
 

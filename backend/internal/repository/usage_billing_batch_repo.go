@@ -91,6 +91,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 				if err := r.applyUsageBillingEffects(ctx, tx, cmd, outcomes[i].Result); err != nil {
 					return nil, err
 				}
+				if err := recordVideoTaskCharge(ctx, tx, cmd); err != nil {
+					return nil, err
+				}
 			}
 		}
 	} else if err := applyUsageBillingBatchEffects(ctx, tx, userID, cmds, applied, outcomes); err != nil {
@@ -116,6 +119,13 @@ func applyUsageBillingBatchEffects(ctx context.Context, tx *sql.Tx, userID int64
 	}
 	if err := applyUsageBillingBatchAccountQuotas(ctx, tx, cmds, applied, outcomes); err != nil {
 		return err
+	}
+	for i, cmd := range cmds {
+		if applied[i] {
+			if err := recordVideoTaskCharge(ctx, tx, cmd); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

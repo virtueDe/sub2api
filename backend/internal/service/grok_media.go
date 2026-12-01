@@ -847,8 +847,10 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	if endpoint.RequiresRequestBody() {
 		bodyReader = bytes.NewReader(body)
 	}
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-	defer releaseUpstreamCtx()
+	upstreamCtx := ctx
+	if capture, _ := ctx.Value(videoTaskCaptureKey{}).(*VideoTaskCapture); capture == nil || !capture.BackgroundPoll {
+		upstreamCtx = httputil.DetachUpstreamContext(ctx)
+	}
 	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, endpoint.httpMethod(), targetURL, bodyReader)
 	if err != nil {
 		return nil, err
@@ -874,6 +876,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	upstreamStart := time.Now()
 	prepareTiming.End(nil, zap.Int64("request_bytes", upstreamReq.ContentLength))
+	if err := captureVideoDispatch(ctx, upstreamReq.Header.Get("Content-Type"), body); err != nil {
+		return nil, err
+	}
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
@@ -906,8 +911,10 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
 	var transferErr error
 	if !isImage {
+		captureVideoObservation(ctx, endpoint, respBody, "")
 		var storedURL string
 		respBody, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, respBody, firstNonEmpty(usage.ResponseID, requestID))
+		captureVideoObservation(ctx, endpoint, nil, storedURL)
 		if storedURL != "" {
 			resp.Header.Del("Content-Length")
 		}
@@ -1022,6 +1029,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()))
+	captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, statusBody, "")
 	if status == "failed" || status == "expired" || status == "canceled" || status == "cancelled" {
 		c.JSON(http.StatusConflict, gin.H{"error": gin.H{"type": "video_failed", "message": "Video generation failed"}})
 		return &OpenAIForwardResult{ResponseID: strings.TrimSpace(requestID), VideoFailed: true}, fmt.Errorf("grok video task is %s", status)
@@ -1038,6 +1046,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 				logger.FromContext(ctx).Warn("media_result_transfer.grok_video_content_failed", zap.Error(transferErr))
 				writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
 			} else {
+				captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, nil, storedURL)
 				observeVideoDiagnosticLink(c.Request.Context(), storedURL)
 				c.Header("Cache-Control", "private, no-store")
 				c.Redirect(http.StatusTemporaryRedirect, storedURL)

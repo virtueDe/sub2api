@@ -110,6 +110,11 @@ func RegisterUserRoutes(
 
 		// 使用记录（聚合统计属重查询，叠加更严格的按用户限流）
 		usage := authenticated.Group("/usage")
+		videoTasks := authenticated.Group("/video-tasks", panelRateLimiter.Heavy())
+		videoTasks.GET("", h.OpenAIGateway.VideoTaskList(false))
+		videoTasks.GET("/options", h.OpenAIGateway.VideoTaskOptions(false))
+		videoTasks.GET("/:id", h.OpenAIGateway.VideoTaskDetail(false))
+		videoTasks.GET("/:id/content", h.OpenAIGateway.VideoTaskContent(false))
 		usage.Use(panelRateLimiter.Heavy())
 		{
 			usage.GET("", h.Usage.List)
