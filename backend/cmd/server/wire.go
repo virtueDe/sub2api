@@ -129,6 +129,7 @@ func provideCleanup(
 	antigravityOAuth *service.AntigravityOAuthService,
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
+	openAIHandler *handler.OpenAIGatewayHandler,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
 	backupSvc *service.BackupService,
 	imagePayloadCleanup *service.ImagePayloadCleanupService,
@@ -155,6 +156,7 @@ func provideCleanup(
 
 		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
 		parallelSteps := []cleanupStep{
+			{"VideoTaskPoller", func() error { openAIHandler.StopVideoTaskPoller(); return nil }},
 			{"UsageStatistics", func() error { usage.Stop(); return nil }},
 			{"UsageRollupWorker", func() error { usageRollupWorker.Stop(); return nil }},
 			{"DigestSessionStore", func() error {

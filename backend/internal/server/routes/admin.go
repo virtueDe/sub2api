@@ -95,6 +95,11 @@ func RegisterAdminRoutes(
 
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
+		videoTasks := admin.Group("/video-tasks", panelRateLimiter.Heavy())
+		videoTasks.GET("", h.OpenAIGateway.VideoTaskList(true))
+		videoTasks.GET("/options", h.OpenAIGateway.VideoTaskOptions(true))
+		videoTasks.GET("/:id", h.OpenAIGateway.VideoTaskDetail(true))
+		videoTasks.GET("/:id/content", h.OpenAIGateway.VideoTaskContent(true))
 		registerImageProfitRoutes(admin, h)
 
 		// 用户属性管理

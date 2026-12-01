@@ -379,7 +379,9 @@ func (s *OpenAIGatewayService) writeProviderVideoResponse(c *gin.Context, resp *
 	var storedURL string
 	var transferErr error
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		captureVideoObservation(c.Request.Context(), endpoint, data, "")
 		data, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, data, result.ResponseID)
+		captureVideoObservation(c.Request.Context(), endpoint, nil, storedURL)
 		if transferErr != nil {
 			logger.FromContext(c.Request.Context()).Warn("media_result_transfer.video_failed", zap.Error(transferErr))
 			resp = &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}}}

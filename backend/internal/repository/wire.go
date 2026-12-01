@@ -87,6 +87,7 @@ var ProviderSet = wire.NewSet(
 	NewDailyTokenRankingRewardRepository,
 	NewUsageBillingRepository,
 	NewBatchImageRepository,
+	NewVideoTaskRepository,
 	NewGeminiCachedContentRepository,
 	NewIdempotencyRepository,
 	NewUsageCleanupRepository,

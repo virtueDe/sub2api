@@ -250,6 +250,13 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/video-tasks',
+    name: 'VideoTasks',
+    component: () => import('@/views/VideoTasksView.vue'),
+    props: { admin: false },
+    meta: { requiresAuth: true, requiresAdmin: false, titleKey: 'videoTasks.title' }
+  },
+  {
     path: '/ranking',
     name: 'DailyTokenRanking',
     component: () => import('@/views/user/DailyTokenRankingView.vue'),
@@ -702,6 +709,13 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'admin.usage.title',
       descriptionKey: 'admin.usage.description'
     }
+  },
+  {
+    path: '/admin/video-tasks',
+    name: 'AdminVideoTasks',
+    component: () => import('@/views/VideoTasksView.vue'),
+    props: { admin: true },
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'videoTasks.title' }
   },
   {
     path: '/admin/daily-token-ranking-reward',
