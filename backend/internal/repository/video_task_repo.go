@@ -184,7 +184,7 @@ func (r *videoTaskRepository) List(ctx context.Context, filter service.VideoTask
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make([]service.VideoTask, 0)
 	for rows.Next() {
 		task, err := scanVideoTask(rows)
@@ -206,12 +206,11 @@ func (r *videoTaskRepository) Options(ctx context.Context, userID *int64) (servi
 	for models.Next() {
 		var model string
 		if err := models.Scan(&model); err != nil {
-			models.Close()
+			_ = models.Close()
 			return out, err
 		}
 		out.Models = append(out.Models, model)
 	}
-	models.Close()
 	if err := models.Err(); err != nil {
 		return out, err
 	}
@@ -220,7 +219,7 @@ func (r *videoTaskRepository) Options(ctx context.Context, userID *int64) (servi
 	if err != nil {
 		return out, err
 	}
-	defer groups.Close()
+	defer func() { _ = groups.Close() }()
 	for groups.Next() {
 		var group service.VideoTaskGroup
 		if err := groups.Scan(&group.ID, &group.Name); err != nil {
