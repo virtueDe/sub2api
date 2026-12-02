@@ -876,7 +876,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	upstreamStart := time.Now()
 	prepareTiming.End(nil, zap.Int64("request_bytes", upstreamReq.ContentLength))
-	if err := captureVideoDispatch(ctx, upstreamReq.Header.Get("Content-Type"), body); err != nil {
+	if err := captureVideoDispatch(ctx, upstreamReq, body); err != nil {
 		return nil, err
 	}
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)

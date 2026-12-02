@@ -53,8 +53,9 @@
                 <td class="px-4 py-3">{{ formatDateTime(row.submitted_at) }}</td>
                 <td class="px-4 py-3">{{ row.status === 'succeeded' && row.finished_at ? formatDateTime(row.finished_at) : '—' }}</td>
                 <td class="px-4 py-3">
-                  <span class="block max-w-44 truncate font-mono text-xs" :title="row.task_id">{{ row.task_id }}</span>
+                  <span class="block min-w-40 max-w-64 whitespace-normal break-all font-mono text-xs">{{ row.task_id }}</span>
                 </td>
+                <td class="px-4 py-3">{{ row.model || '—' }}</td>
                 <td class="px-4 py-3 tabular-nums">{{ elapsed(row) }}</td>
                 <td class="px-4 py-3">
                   <span class="inline-flex items-center gap-1.5" :class="statusColors[row.status]">
@@ -111,6 +112,11 @@
               <p v-if="section.values.length === 0">—</p>
             </div>
           </div>
+          <div>
+            <h3 class="mb-1 font-medium">{{ t('videoTasks.upstreamParameters') }}</h3>
+            <pre v-if="selected.detail.upstream_parameters" class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ selected.detail.upstream_parameters }}</pre>
+            <p v-else class="text-gray-500">{{ t('videoTasks.upstreamParametersUnavailable') }}</p>
+          </div>
           <div v-for="section in links" :key="section.key">
             <h3 class="mb-1 font-medium">{{ t(`videoTasks.${section.key}`) }}</h3>
             <ul v-if="section.values.length" class="max-h-36 space-y-1 overflow-auto">
@@ -151,7 +157,7 @@ const props = defineProps<{ admin: boolean }>()
 const { t } = useI18n()
 const api = computed(() => videoTasksAPI(props.admin))
 const columns = computed(() => [
-  ...(props.admin ? ['owner'] : []), 'submittedAt', 'finishedAt', 'taskId', 'elapsed', 'status', 'cost', 'progress', 'details'
+  ...(props.admin ? ['owner'] : []), 'submittedAt', 'finishedAt', 'taskId', 'model', 'elapsed', 'status', 'cost', 'progress', 'details'
 ])
 const statusColors = {
   in_progress: 'text-blue-700 dark:text-blue-400',

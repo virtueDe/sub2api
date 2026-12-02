@@ -442,7 +442,7 @@ func (s *OpenAIGatewayService) ForwardVideoProvider(ctx context.Context, c *gin.
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxy = account.Proxy.URL()
 	}
-	if err := captureVideoDispatch(ctx, req.Header.Get("Content-Type"), body); err != nil {
+	if err := captureVideoDispatch(ctx, req, body); err != nil {
 		return nil, err
 	}
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)

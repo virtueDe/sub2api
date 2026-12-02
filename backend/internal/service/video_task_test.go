@@ -2,7 +2,10 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
+	"net/http"
+	"net/textproto"
 	"testing"
 	"time"
 
@@ -10,10 +13,10 @@ import (
 )
 
 func TestVideoTaskCaptureExtractsTextAndOnlyReferenceLinks(t *testing.T) {
-	input := []byte(`{"content":[{"type":"text","text":"a landscape"},{"type":"video_url","video_url":{"url":"https://example.org/ref.mp4?signature=ok"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}],"callback_url":"https://example.org/callback","negative_prompt":"blur"}`)
+	input := []byte(`{"content":[{"type":"text","text":"a landscape"},{"type":"video_url","video_url":{"url":"https://example.org/ref.mp4?signature=ok"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}],"input":{"reference_urls":["https://example.org/ref.png"]},"callback_url":"https://example.org/callback","negative_prompt":"blur"}`)
 	captured := ParseVideoTaskInput("application/json", input)
 	require.Equal(t, []string{"a landscape", "blur"}, captured.Prompts)
-	require.Equal(t, []string{"https://example.org/ref.mp4?signature=ok"}, captured.References)
+	require.Equal(t, []string{"https://example.org/ref.mp4?signature=ok", "https://example.org/ref.png"}, captured.References)
 }
 
 func TestVideoTaskCaptureMultipartOmitsUploadedFiles(t *testing.T) {
@@ -28,6 +31,63 @@ func TestVideoTaskCaptureMultipartOmitsUploadedFiles(t *testing.T) {
 	require.NoError(t, writer.Close())
 	require.Equal(t, VideoTaskInput{Prompts: []string{"a windmill"}, References: []string{"https://example.org/ref.mp4"}},
 		ParseVideoTaskInput(writer.FormDataContentType(), body.Bytes()))
+}
+
+func TestVideoTaskParametersKeepFinalJSONAndOnlyReferenceURLs(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://example.org/videos?mode=fast&flag=a&flag=b&api_key=secret", nil)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer upstream-secret")
+	parameters := captureVideoTaskParameters(req, []byte(`{
+		"model_name":"upstream-video","prompt":"a landscape", "seed":9007199254740993,
+		"parameters":{"duration":5,"watermark":false,"extra":{"lens":[24,null]}},
+		"image":"aW1hZ2UtY29udGVudA==","image_tail":"file:///private/frame.png","input_image":"aW1hZ2U=",
+		"image_list":[{"image_url":"https://example.org/ref.png?signature=ok","role":"first_frame"}],
+		"reference_videos":["https://example.org/ref.mp4","data:video/mp4;base64,AAAA"],
+		"content":[{"type":"image_url","image_url":{"url":"asset://ref-1"}}],
+		"caption":"sample data:image/svg+xml,%3Csvg%3E here"
+	}`))
+	require.JSONEq(t, `{"query":{"mode":["fast"],"flag":["a","b"]},"body":{
+		"model_name":"upstream-video","prompt":"a landscape", "seed":9007199254740993,
+		"parameters":{"duration":5,"watermark":false,"extra":{"lens":[24,null]}},
+		"image_list":[{"image_url":"https://example.org/ref.png?signature=ok","role":"first_frame"}],
+		"reference_videos":["https://example.org/ref.mp4"],
+		"content":[{"type":"image_url","image_url":{"url":"asset://ref-1"}}],
+		"caption":"sample [MEDIA_DATA_OMITTED] here"
+	}}`, string(parameters))
+	detail, err := json.Marshal(VideoTaskDetail{UpstreamParameters: parameters})
+	require.NoError(t, err)
+	var restored VideoTaskDetail
+	require.NoError(t, json.Unmarshal(detail, &restored))
+	require.Contains(t, string(restored.UpstreamParameters), `"seed": 9007199254740993`)
+	require.NotContains(t, string(detail), "upstream-secret")
+}
+
+func TestVideoTaskParametersKeepMultipartFieldsAndSkipFiles(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("model", "upstream-video"))
+	require.NoError(t, writer.WriteField("tag", "a"))
+	require.NoError(t, writer.WriteField("tag", "b"))
+	require.NoError(t, writer.WriteField("reference_images[]", "https://example.org/ref.png"))
+	require.NoError(t, writer.WriteField("options", `{"size":720,"image_url":"data:image/png;base64,AAAA"}`))
+	file, err := writer.CreateFormFile("reference_images[]", "private.png")
+	require.NoError(t, err)
+	_, err = file.Write([]byte("private-file-content"))
+	require.NoError(t, err)
+	unnamed, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="prompt"; filename=""`},
+	})
+	require.NoError(t, err)
+	_, err = unnamed.Write([]byte("private-unnamed-file-content"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	req, err := http.NewRequest(http.MethodPost, "https://example.org/videos", nil)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	parameters := captureVideoTaskParameters(req, body.Bytes())
+	require.JSONEq(t, `{"body":{"model":["upstream-video"],"tag":["a","b"],"reference_images[]":["https://example.org/ref.png"],"options":["{\"size\":720}"]}}`, string(parameters))
+	require.Empty(t, ParseVideoTaskInput(writer.FormDataContentType(), body.Bytes()).Prompts)
 }
 
 func TestVideoTaskStatusEndpoints(t *testing.T) {

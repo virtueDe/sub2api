@@ -25,6 +25,7 @@ export interface VideoTask {
   detail?: {
     original: VideoTaskInput
     upstream: VideoTaskInput
+    upstream_parameters?: string
     results: string[]
     failure?: string
   }

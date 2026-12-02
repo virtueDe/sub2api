@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -37,11 +38,12 @@ type VideoTaskObservation struct {
 }
 
 type VideoTaskDetail struct {
-	Original     VideoTaskInput `json:"original"`
-	Upstream     VideoTaskInput `json:"upstream"`
-	Results      []string       `json:"results"`
-	Failure      string         `json:"failure,omitempty"`
-	StoredResult bool           `json:"stored_result,omitempty"`
+	Original           VideoTaskInput      `json:"original"`
+	Upstream           VideoTaskInput      `json:"upstream"`
+	UpstreamParameters VideoTaskParameters `json:"upstream_parameters,omitempty"`
+	Results            []string            `json:"results"`
+	Failure            string              `json:"failure,omitempty"`
+	StoredResult       bool                `json:"stored_result,omitempty"`
 }
 
 type VideoTask struct {
@@ -133,12 +135,12 @@ func DisplayVideoTaskID(platform, key string, unified bool) string {
 
 const maxVideoTaskField = 64 << 10
 
-var videoTaskInlineMedia = regexp.MustCompile(`(?i)data:(?:video|audio|image)/[a-z0-9.+-]+(?:;[a-z0-9=.+-]+)*;base64,[a-z0-9+/_-]+={0,2}`)
+var videoTaskInlineMedia = regexp.MustCompile(`(?i)data:(?:video|audio|image)/[a-z0-9.+-]+(?:;[a-z0-9=.+%-]+)*,[^\s"'<>]+`)
 
 type videoTaskCaptureKey struct{}
 
 type VideoTaskCapture struct {
-	Dispatch       func(context.Context, VideoTaskInput) error
+	Dispatch       func(context.Context, VideoTaskInput, VideoTaskParameters) error
 	Observation    VideoTaskObservation
 	BackgroundPoll bool
 }
@@ -163,12 +165,13 @@ func WithVideoTaskCapture(ctx context.Context, capture *VideoTaskCapture) contex
 	return context.WithValue(ctx, videoTaskCaptureKey{}, capture)
 }
 
-func captureVideoDispatch(ctx context.Context, contentType string, body []byte) error {
+func captureVideoDispatch(ctx context.Context, req *http.Request, body []byte) error {
 	capture, _ := ctx.Value(videoTaskCaptureKey{}).(*VideoTaskCapture)
 	if capture == nil || capture.Dispatch == nil || len(body) == 0 {
 		return nil
 	}
-	return capture.Dispatch(ctx, ParseVideoTaskInput(contentType, body))
+	contentType := req.Header.Get("Content-Type")
+	return capture.Dispatch(ctx, ParseVideoTaskInput(contentType, body), captureVideoTaskParameters(req, body))
 }
 
 func captureVideoObservation(ctx context.Context, endpoint GrokMediaEndpoint, body []byte, storedURL string) {
@@ -200,8 +203,8 @@ func ParseVideoTaskInput(contentType string, body []byte) VideoTaskInput {
 		if err != nil {
 			break
 		}
-		if part.FileName() == "" {
-			field := strings.TrimSuffix(part.FormName(), "[]")
+		if name := videoTaskFormField(part); name != "" {
+			field := strings.TrimSuffix(name, "[]")
 			value, err := io.ReadAll(io.LimitReader(part, maxVideoTaskField))
 			if err == nil {
 				if gjson.ValidBytes(value) && (value[0] == '[' || value[0] == '{') {
@@ -250,12 +253,10 @@ func (i *VideoTaskInput) add(field, value string) {
 			value = videoTaskInlineMedia.ReplaceAllString(value, "[MEDIA_DATA_OMITTED]")
 		}
 		i.Prompts = append(i.Prompts, value)
-	case "url", "video_url", "image_url", "audio_url", "input_reference", "reference_image", "reference_images",
-		"reference_video", "reference_videos", "image", "first_frame_image", "last_frame_image", "end_frame",
-		"img_url", "image_tail", "first_frame_url", "last_frame_url", "image_url_tail", "audio", "reference_audio",
-		"reference_urls", "reference_image_url", "reference_image_urls", "reference_video_url", "reference_video_urls",
-		"source_video_url", "video_urls", "image_list", "video_list", "input_video", "input_image", "video", "image_file", "video_file":
-		i.References = appendVideoTaskURL(i.References, value)
+	default:
+		if isVideoTaskMediaField(field) {
+			i.References = appendVideoTaskURL(i.References, value)
+		}
 	}
 }
 

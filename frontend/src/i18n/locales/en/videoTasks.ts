@@ -24,12 +24,14 @@ export default {
   details: 'Details',
   original: 'User prompt',
   upstream: 'Upstream prompt',
+  upstreamParameters: 'Upstream request parameters',
+  upstreamParametersUnavailable: 'Upstream parameters are unavailable for this task',
   references: 'Reference media links',
   results: 'Video links',
   download: 'Download video',
   failure: 'Failure reason',
   empty: 'No matching video tasks',
-  detailExpired: 'Prompts and links have expired',
+  detailExpired: 'Task details have expired',
   loadError: 'Could not load video tasks',
   downloadError: 'Could not download video'
 }

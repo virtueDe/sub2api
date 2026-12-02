@@ -573,10 +573,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		writerSizeBeforeForward := c.Writer.Size()
 		if task != nil {
 			captured.Observation = service.VideoTaskObservation{}
-			captured.Dispatch = func(ctx context.Context, input service.VideoTaskInput) error {
+			captured.Dispatch = func(ctx context.Context, input service.VideoTaskInput, parameters service.VideoTaskParameters) error {
 				submitFailure = ""
 				task.AccountID, task.Platform = account.ID, account.Platform
 				task.Detail.Upstream = input
+				task.Detail.UpstreamParameters = parameters
 				if task.ID > 0 {
 					return h.videoTasks.UpdateDispatch(ctx, task)
 				}

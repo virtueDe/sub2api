@@ -62,8 +62,15 @@ func TestUnifiedVideoAPIPassthroughPreservesRequestForAllPlatforms(t *testing.T)
 			c, w := grokMediaContentTestContext(http.MethodPost, "/v1/videos", nil)
 			c.Set(VideoUnifiedContextKey, true)
 			c.Set(videoUnifiedInputKey, unifiedVideoInput{body: body, contentType: "application/json"})
+			var captured VideoTaskParameters
+			ctx := WithVideoTaskCapture(context.Background(), &VideoTaskCapture{
+				Dispatch: func(_ context.Context, _ VideoTaskInput, parameters VideoTaskParameters) error {
+					captured = parameters
+					return nil
+				},
+			})
 			endpoint := map[string]GrokMediaEndpoint{PlatformSeedance: SeedanceEndpointCreate, PlatformWan: "wan_create", PlatformKling: "kling_text_create", PlatformSora: "sora_create"}[platform]
-			result, err := s.ForwardUnifiedVideoAPI(context.Background(), c, a, endpoint, "", body, "application/json")
+			result, err := s.ForwardUnifiedVideoAPI(ctx, c, a, endpoint, "", body, "application/json")
 			require.NoError(t, err)
 			require.Equal(t, "POST", upstream.request.Method)
 			require.Equal(t, "/v1/videos", upstream.request.URL.Path)
@@ -71,6 +78,7 @@ func TestUnifiedVideoAPIPassthroughPreservesRequestForAllPlatforms(t *testing.T)
 			forwarded, err := io.ReadAll(upstream.request.Body)
 			require.NoError(t, err)
 			require.JSONEq(t, `{"model":"upstream-model","prompt":"waves","duration":"8s","aspect_ratio":"9:16","reference_images":[{"url":"https://example.com/a.png","role":"first_frame"}],"reference_videos":["extend://media-1"],"custom_options":{"camera":"orbit"}}`, string(forwarded))
+			require.JSONEq(t, string(forwarded), gjson.Get(string(captured), "body").Raw)
 			require.Equal(t, "public-model", result.Model)
 			require.Equal(t, "public-model", result.BillingModel)
 			require.Equal(t, "upstream-model", result.UpstreamModel)
