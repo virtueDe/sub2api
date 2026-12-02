@@ -310,19 +310,30 @@ func (s *ModelPlazaService) cachedAccountDisplayModels(ctx context.Context, acco
 	}
 }
 
-// Manual prices use group cards and the global catalogue, never channel prices.
+// Manual mode selects account models, then prices them using their group's billing rules.
 func (s *ModelPlazaService) fillManualDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) {
-	if matchGroupModelPricing(g, m.Name) == nil && IsGPTImageGenerationModel(m.Name) && s.billingService != nil {
+	pricingModel := m.Name
+	if s.resolver != nil && s.resolver.channelService != nil {
+		ctx = WithResolvedTargetPlatform(ctx, m.Platform)
+		mapping := s.resolver.channelService.ResolveChannelMapping(ctx, g.ID, m.Name)
+		if mapping.Mapped && mapping.BillingModelSource == BillingModelSourceChannelMapped {
+			pricingModel = mapping.MappedModel
+		}
+		m.Pricing = s.resolver.lookupChannelPricingNormalized(ctx, g.ID, pricingModel)
+	}
+
+	useFallback := m.Pricing == nil && matchGroupModelPricing(g, pricingModel) == nil
+	if useFallback && IsGPTImageGenerationModel(pricingModel) && s.billingService != nil {
 		m.Pricing = &ChannelModelPricing{BillingMode: BillingModeImage}
 		for i, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
-			cost := s.billingService.CalculateImageCost(m.Name, tier, 1, &ImagePriceConfig{Price1K: g.ImagePrice1K, Price2K: g.ImagePrice2K, Price4K: g.ImagePrice4K}, 1)
+			cost := s.billingService.CalculateImageCost(pricingModel, tier, 1, &ImagePriceConfig{Price1K: g.ImagePrice1K, Price2K: g.ImagePrice2K, Price4K: g.ImagePrice4K}, 1)
 			price := cost.TotalCost
 			m.Pricing.Intervals = append(m.Pricing.Intervals, PricingInterval{TierLabel: tier, PerRequestPrice: &price, SortOrder: i})
 		}
 		return
 	}
-	if s.pricingService != nil && matchGroupModelPricing(g, m.Name) == nil {
-		m.Pricing = synthesizePricingFromLiteLLM(s.pricingService.GetModelPricing(m.Name), nil)
+	if useFallback && s.pricingService != nil {
+		m.Pricing = synthesizePricingFromLiteLLM(s.pricingService.GetModelPricing(pricingModel), nil)
 	}
-	s.fillDisplayPricingWithResolver(ctx, m, g, NewModelPricingResolver(nil, s.billingService))
+	s.fillDisplayPricingForModel(ctx, m, g, pricingModel)
 }

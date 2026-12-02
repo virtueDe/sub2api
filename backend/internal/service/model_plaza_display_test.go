@@ -198,7 +198,57 @@ func TestModelPlazaDisplayManualPricingMatchesBilling(t *testing.T) {
 	}
 }
 
-func TestModelPlazaDisplayManualDoesNotReadChannels(t *testing.T) {
+func TestModelPlazaDisplayManualShowsChannelRatesForAccountModels(t *testing.T) {
+	g := Group{ID: 21, Platform: PlatformDeepseek, RateMultiplier: 0.45}
+	channel := Channel{
+		ID: 1, Status: StatusActive, GroupIDs: []int64{21}, BillingModelSource: BillingModelSourceChannelMapped,
+		ModelMapping: map[string]map[string]string{PlatformDeepseek: {"flash-alias": "deepseek-v4.1-flash"}},
+		ModelPricing: []ChannelModelPricing{
+			{
+				Platform: PlatformDeepseek, Models: []string{"deepseek-v4.1-flash", "deepseek-flash"}, BillingMode: BillingModeToken,
+				InputPrice: testPtrFloat64(1e-6), OutputPrice: testPtrFloat64(4e-6), CacheReadPrice: testPtrFloat64(0.02e-6),
+				TimePricing: &ChannelTimePricing{
+					Timezone: "Asia/Shanghai", WeekdaysOnly: true,
+					Periods: []ChannelTimePricingPeriod{
+						{StartTime: "09:00", EndTime: "12:00", Multiplier: 2},
+						{StartTime: "14:00", EndTime: "18:00", Multiplier: 2},
+					},
+				},
+			},
+			{Platform: PlatformDeepseek, Models: []string{"deepseek-search"}, BillingMode: BillingModePerRequest, PerRequestPrice: testPtrFloat64(0.005)},
+			{Platform: PlatformDeepseek, Models: []string{"channel-only"}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(1e-6)},
+		},
+	}
+	svc := newPlazaServiceWithBilling([]Channel{channel}, []Group{g}, map[int64]string{21: PlatformDeepseek}, nil)
+	svc.accountRepo = &plazaDisplayAccountsRepo{groups: map[int64][]Account{
+		21: {plazaDisplayAccount(PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-flash", "flash-alias", "deepseek-search")},
+	}}
+	cfg := ModelPlazaDisplayConfig{Mode: "manual", Groups: []ModelPlazaDisplayGroup{{GroupID: 21}}}
+	out, err := svc.ListDisplayGroups(context.Background(), cfg)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	models := plazaModelsByName(out[0].Models)
+	require.Len(t, models, 4, "channel-only models must stay out of the account catalogue")
+	for _, name := range []string{"deepseek-v4.1-flash", "deepseek-flash", "flash-alias"} {
+		m := models[name]
+		require.NotNil(t, m.Pricing, name)
+		require.InDelta(t, 1e-6, *m.Pricing.InputPrice, 1e-15, name)
+		require.InDelta(t, 4e-6, *m.Pricing.OutputPrice, 1e-15, name)
+		require.InDelta(t, 0.02e-6, *m.Pricing.CacheReadPrice, 1e-15, name)
+		require.NotNil(t, m.TimePricing, name)
+		require.Equal(t, "Asia/Shanghai", m.TimePricing.Timezone, name)
+		require.True(t, m.TimePricing.WeekdaysOnly, name)
+		require.Len(t, m.TimePricing.Periods, 2, name)
+		require.Equal(t, 2.0, m.TimePricing.Periods[0].Multiplier, name)
+		require.Equal(t, 2.0, m.TimePricing.Periods[1].Multiplier, name)
+	}
+	search := models["deepseek-search"]
+	require.NotNil(t, search.Pricing)
+	require.Equal(t, BillingModePerRequest, search.Pricing.BillingMode)
+	require.Equal(t, 0.005, *search.Pricing.PerRequestPrice)
+}
+
+func TestModelPlazaDisplayManualFallsBackWhenChannelsAreUnavailable(t *testing.T) {
 	groups := []Group{
 		{ID: 21, Platform: PlatformOpenAI},
 		{ID: 22, Platform: PlatformOpenAI},
@@ -218,10 +268,11 @@ func TestModelPlazaDisplayManualDoesNotReadChannels(t *testing.T) {
 	require.NotNil(t, models["gpt-5.4"].Pricing)
 	require.Nil(t, models["unknown-model"].Pricing)
 	require.Equal(t, BillingModeImage, models["gpt-image-2.6-sunburst"].Pricing.BillingMode)
-	require.Zero(t, channelReads, "neither catalogue enumeration nor pricing resolution should read channels")
+	require.Positive(t, channelReads, "pricing resolution should try loading channels")
+	readsAfterManual := channelReads
 	_, err = svc.ListGroups(context.Background())
 	require.ErrorContains(t, err, "channels unavailable")
-	require.Equal(t, 1, channelReads)
+	require.Equal(t, readsAfterManual+1, channelReads)
 }
 
 func TestModelPlazaDisplayModesUseSeparateCatalogues(t *testing.T) {
