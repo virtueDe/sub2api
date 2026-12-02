@@ -3166,6 +3166,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
 				turnKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(turnCtx, turnKey.GroupID, model)
+				turnCtx = context.WithValue(turnCtx, ctxkey.AccountID, account.ID)
 				if err := imageTurns.reserve(turnCtx, h.gatewayService, turnKey, subscription, turn, model, requestPlatform, payload, mapping.MappedModel); err != nil {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "image billing reservation failed", err)
 				}
@@ -3375,6 +3376,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			dispatchCtx := imageTurns.context(ctx, 1)
+			if err := service.BeginImageBillingUnknownTransport(context.WithValue(dispatchCtx, ctxkey.AccountID, account.ID)); err != nil {
+				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "image billing dispatch failed")
+				return
+			}
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(ctx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))

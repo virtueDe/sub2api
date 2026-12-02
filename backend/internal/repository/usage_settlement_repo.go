@@ -231,12 +231,15 @@ func (r *usageBillingRepository) FailSettlement(ctx context.Context, ref service
 		state, code = "needs_review", "facts_conflict"
 	}
 	_, err := r.db.ExecContext(ctx, `UPDATE usage_settlements SET state=CASE WHEN $3='needs_review' THEN $3 ELSE state END,last_error_code=$4,
+ freeze_review_at=CASE WHEN $3='needs_review' AND reserved_amount>0 THEN COALESCE(freeze_review_at,now()) ELSE freeze_review_at END,
  next_attempt_at=now()+interval '30 seconds',updated_at=now() WHERE request_id=$1 AND api_key_id=$2 AND state IN ('ready','charged')`, ref.RequestID, ref.APIKeyID, state, code)
 	return err
 }
 func (r *usageBillingRepository) ReviewExpiredSettlements(ctx context.Context) (int64, error) {
 	_, err := r.db.ExecContext(ctx, `WITH stale AS (SELECT id FROM usage_settlements WHERE state='created' AND created_at<now()-interval '2 hours' ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED)
- UPDATE usage_settlements s SET state='needs_review',last_error_code='final_facts_missing',updated_at=now() FROM stale WHERE s.id=stale.id`)
+ UPDATE usage_settlements s SET state='needs_review',last_error_code='final_facts_missing',updated_at=now(),
+ freeze_review_at=CASE WHEN s.reserved_amount>0 THEN COALESCE(s.freeze_review_at,now()) ELSE s.freeze_review_at END
+ FROM stale WHERE s.id=stale.id`)
 	if err != nil {
 		return 0, err
 	}

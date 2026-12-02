@@ -581,6 +581,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				task.AccountID, task.Platform = account.ID, account.Platform
 				task.Detail.Upstream = input
 				task.Detail.UpstreamParameters = parameters
+				task.BillingID = service.UsageSettlementFromContext(ctx)
 				if task.ID > 0 {
 					return h.videoTasks.UpdateDispatch(ctx, task)
 				}

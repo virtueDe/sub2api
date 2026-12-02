@@ -27,10 +27,10 @@ func (r *videoTaskRepository) Create(ctx context.Context, task *service.VideoTas
 	}
 	var id int64
 	err = r.db.QueryRowContext(ctx, `INSERT INTO video_tasks
-		(user_id,owner_name,api_key_id,account_id,group_id,group_name,subscription_id,model,platform,task_id,submitted_at,estimated_cost,detail)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb) RETURNING id`,
+		(user_id,owner_name,api_key_id,account_id,group_id,group_name,subscription_id,model,platform,task_id,submitted_at,estimated_cost,detail,billing_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,NULLIF($14,'')) RETURNING id`,
 		task.UserID, task.Owner, task.APIKeyID, task.AccountID, task.GroupID, task.GroupName, task.SubscriptionID,
-		task.Model, task.Platform, task.TaskID, task.SubmittedAt, task.EstimatedCost, string(detail)).Scan(&id)
+		task.Model, task.Platform, task.TaskID, task.SubmittedAt, task.EstimatedCost, string(detail), task.BillingID).Scan(&id)
 	return id, err
 }
 

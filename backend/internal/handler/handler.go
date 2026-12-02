@@ -7,6 +7,7 @@ import (
 
 // AdminHandlers contains all admin-related HTTP handlers
 type AdminHandlers struct {
+	FreezeReview           *admin.FreezeReviewHandler
 	ImageProfit            *admin.ImageProfitHandler
 	Dashboard              *admin.DashboardHandler
 	User                   *admin.UserHandler

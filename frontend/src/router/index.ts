@@ -711,6 +711,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/freeze-review',
+    name: 'AdminFreezeReview',
+    component: () => import('@/views/admin/FreezeReviewView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'freezeReview.title' }
+  },
+  {
     path: '/admin/video-tasks',
     name: 'AdminVideoTasks',
     component: () => import('@/views/VideoTasksView.vue'),
