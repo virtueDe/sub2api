@@ -241,6 +241,55 @@ func TestContentModeration_CleanCacheAndSingleflightOptimization(t *testing.T) {
 	require.Equal(t, int32(2), upstreamCalls.Load())
 }
 
+func TestContentModerationImageCallEndsWithRequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopTest := make(chan struct{})
+	defer close(stopTest)
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	svc := NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil)
+	svc.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		select {
+		case <-req.Context().Done():
+			close(stopped)
+			return nil, req.Context().Err()
+		case <-stopTest:
+			return nil, context.Canceled
+		}
+	})}
+
+	cfg := defaultContentModerationConfig()
+	cfg.Mode = ContentModerationModePreBlock
+	cfg.BaseURL = "https://example.com"
+	cfg.APIKeys = []string{"sk-test"}
+	cfg.RetryCount = 0
+	cfg.TimeoutMS = 30000
+	content := ContentModerationInput{Text: "edit this image", Images: []string{"data:image/png;base64,aGVsbG8="}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.checkSync(ctx, ContentModerationCheckInput{}, cfg, content, content.Hash(), nil, true)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("moderation transport was not called")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("moderation did not return after cancellation")
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("moderation returned while the transport still owned the image")
+	}
+}
+
 func TestZeroCopyModerationInputHash_MatchesLegacyEncoding(t *testing.T) {
 	in := ContentModerationInput{
 		Text:   "hello moderation",

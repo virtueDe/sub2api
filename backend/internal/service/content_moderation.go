@@ -1196,11 +1196,13 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 		err    error
 	)
 	moderationInput := content.ModerationInput()
-	if s != nil && queueDelay == nil && hashText != "" && !nonReusable {
+	// Image bytes and their serialized payload are charged to the caller's
+	// memory scope. Keep the HTTP call within that scope and its cancellation.
+	if s != nil && queueDelay == nil && hashText != "" && len(content.Images) == 0 {
 		sfKey := hex.EncodeToString(evalDigest[:16]) + ":" + hashText
+		text := strings.Clone(content.Text)
 		ch := s.inflightSync.DoChan(sfKey, func() (any, error) {
-			sharedCtx := context.WithoutCancel(ctx)
-			return s.callModeration(sharedCtx, cfg, moderationInput, trackPreBlock)
+			return s.callModeration(context.Background(), cfg, text, trackPreBlock)
 		})
 		select {
 		case <-ctx.Done():
