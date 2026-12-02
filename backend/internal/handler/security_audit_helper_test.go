@@ -38,7 +38,7 @@ func TestSecurityAuditLazyCapacityCannotBecomeAllow(t *testing.T) {
 		decision := h.checkSecurityAuditLazy(c, nil, nil, middleware2.AuthSubject{UserID: 7}, "openai_images", "gpt-image-2", 1024, func(bool) []byte {
 			builds.Add(1)
 			return []byte(`{"prompt":"hello"}`)
-		})
+		}, false)
 		require.Zero(t, builds.Load(), "never allocate a body when disabled or over budget")
 		if enabled {
 			require.False(t, decision.AllowNextStage)
