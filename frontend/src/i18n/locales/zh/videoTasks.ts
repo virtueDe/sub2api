@@ -24,12 +24,14 @@ export default {
   details: '详情',
   original: '用户提示词',
   upstream: '上游提示词',
+  upstreamParameters: '上游请求参数',
+  upstreamParametersUnavailable: '此任务未记录上游请求参数',
   references: '参考素材链接',
   results: '视频链接',
   download: '下载视频',
   failure: '失败原因',
   empty: '没有符合条件的视频任务',
-  detailExpired: '提示词和链接已过保留期',
+  detailExpired: '任务详情已过保留期',
   loadError: '无法加载视频任务',
   downloadError: '无法下载视频'
 }
