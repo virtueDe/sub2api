@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/dbstats"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,7 +19,11 @@ import (
 const activeImageReservationStates = "('created','ready','needs_review','release_pending')"
 
 func (r *usageBillingRepository) MarkImageSettlementDispatched(ctx context.Context, ref service.UsageSettlementRef) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE usage_settlements SET dispatched_at=COALESCE(dispatched_at,now()),updated_at=now() WHERE request_id=$1 AND api_key_id=$2 AND state='created' AND reserved_amount IS NOT NULL`, ref.RequestID, ref.APIKeyID)
+	accountID, _ := ctx.Value(ctxkey.AccountID).(int64)
+	result, err := r.db.ExecContext(ctx, `UPDATE usage_settlements
+		SET dispatched_at=COALESCE(dispatched_at,now()),updated_at=now(),
+		    upstream_account_id=COALESCE(NULLIF($3,0),upstream_account_id)
+		WHERE request_id=$1 AND api_key_id=$2 AND state='created' AND reserved_amount IS NOT NULL`, ref.RequestID, ref.APIKeyID, accountID)
 	if err != nil {
 		return err
 	}
@@ -119,7 +124,9 @@ func (r *usageBillingRepository) ReserveImageSettlement(ctx context.Context, ref
 		}
 	}
 	stage, stageStarted = "reservation_insert", time.Now()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO usage_settlements(request_id,api_key_id,user_id,reserved_amount,reserved_subscription_id) VALUES($1,$2,$3,$4,$5)`, ref.RequestID, ref.APIKeyID, userID, amount, subID); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO usage_settlements
+		(request_id,api_key_id,user_id,reserved_amount,reserved_subscription_id,request_group_id) VALUES($1,$2,$3,$4,$5,$6)`,
+		ref.RequestID, ref.APIKeyID, userID, amount, subID, service.ReservationGroupFromContext(ctx)); err != nil {
 		return err
 	}
 	stage, stageStarted = "reserve_commit", time.Now()
@@ -172,6 +179,10 @@ func reserveImageSubscription(ctx context.Context, tx *sql.Tx, id, userID, keyID
 // Persist the refund decision separately so a database timeout is retryable.
 // Late failure journals may release missing-facts reviews, never finalized bills.
 func (r *usageBillingRepository) ReleaseImageSettlement(ctx context.Context, ref service.UsageSettlementRef) (err error) {
+	return r.releaseImageSettlement(ctx, ref, 0, "")
+}
+
+func (r *usageBillingRepository) releaseImageSettlement(ctx context.Context, ref service.UsageSettlementRef, actor int64, reason string) (err error) {
 	started := time.Now()
 	stage, stageStarted := "payer_lookup", started
 	var tx *sql.Tx
@@ -205,9 +216,14 @@ func (r *usageBillingRepository) ReleaseImageSettlement(ctx context.Context, ref
 	// The decision must survive a later refund failure, but must not itself
 	// queue for a settlement row lock while bypassing payer admission.
 	stage, stageStarted = "release_decision", time.Now()
-	_, err = r.db.ExecContext(ctx, `UPDATE usage_settlements SET state='release_pending',last_error_code='image_request_failed',updated_at=now() WHERE request_id=$1 AND api_key_id=$2 AND (state='created' OR (state='needs_review' AND last_error_code='final_facts_missing')) AND snapshot IS NULL AND reserved_amount IS NOT NULL`, ref.RequestID, ref.APIKeyID)
-	if err != nil {
-		return err
+	if actor == 0 {
+		_, err = r.db.ExecContext(ctx, `UPDATE usage_settlements SET state='release_pending',last_error_code='image_request_failed',updated_at=now(),
+			freeze_review_at=CASE WHEN state='needs_review' AND reserved_amount>0 THEN COALESCE(freeze_review_at,now()) ELSE freeze_review_at END
+			WHERE request_id=$1 AND api_key_id=$2 AND (state='created' OR (state='needs_review' AND last_error_code='final_facts_missing'))
+			AND snapshot IS NULL AND reserved_amount IS NOT NULL`, ref.RequestID, ref.APIKeyID)
+		if err != nil {
+			return err
+		}
 	}
 	stage, stageStarted = "release_begin", time.Now()
 	tx, release, err = beginUsageBillingTransaction(ctx, r.db)
@@ -225,7 +241,12 @@ func (r *usageBillingRepository) ReleaseImageSettlement(ctx context.Context, ref
 	if userID != payer {
 		return service.ErrUsageSettlementConflict
 	}
-	if state == "released" {
+	if actor > 0 {
+		if err := recordFreezeReviewRelease(ctx, tx, ref, actor, reason); err != nil {
+			return err
+		}
+		state = "release_pending"
+	} else if state == "released" {
 		return nil
 	}
 	if state != "release_pending" || !amount.Valid {
@@ -246,7 +267,8 @@ func (r *usageBillingRepository) ReleaseImageSettlement(ctx context.Context, ref
 		}
 	}
 	stage, stageStarted = "release_complete", time.Now()
-	if _, err = tx.ExecContext(ctx, `UPDATE usage_settlements SET state='released',last_error_code='cache_invalidation_pending',updated_at=now() WHERE request_id=$1 AND api_key_id=$2`, ref.RequestID, ref.APIKeyID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE usage_settlements SET state='released',last_error_code='cache_invalidation_pending',updated_at=now(),
+		manual_released_at=CASE WHEN manual_release_by IS NOT NULL THEN now() END WHERE request_id=$1 AND api_key_id=$2`, ref.RequestID, ref.APIKeyID); err != nil {
 		return err
 	}
 	stage, stageStarted = "refund_commit", time.Now()
