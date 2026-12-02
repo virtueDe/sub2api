@@ -11,6 +11,7 @@ import (
 
 // ProvideAdminHandlers creates the AdminHandlers struct
 func ProvideAdminHandlers(
+	freezeReviewHandler *admin.FreezeReviewHandler,
 	imageProfitHandler *admin.ImageProfitHandler,
 	dashboardHandler *admin.DashboardHandler,
 	userHandler *admin.UserHandler,
@@ -58,6 +59,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetOpenCodeGoUsageService(opencodeGoUsage)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
 	return &AdminHandlers{
+		FreezeReview:           freezeReviewHandler,
 		ImageProfit:            imageProfitHandler,
 		Dashboard:              dashboardHandler,
 		User:                   userHandler,
@@ -342,6 +344,7 @@ var ProviderSet = wire.NewSet(
 	ProvideSystemHandler,
 	admin.NewSubscriptionHandler,
 	ProvideAdminUsageHandler,
+	admin.NewFreezeReviewHandler,
 	admin.NewUserAttributeHandler,
 	admin.NewErrorPassthroughHandler,
 	admin.NewTLSFingerprintProfileHandler,

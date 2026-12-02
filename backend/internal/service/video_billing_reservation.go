@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ type videoBillingReservationOutcome struct {
 	userID            int64
 	groupID           *int64
 	dispatched        bool
+	upstreamAccountID int64
 	dispatchFailed    bool
 	accepted          bool
 	rejected          bool
@@ -80,6 +82,7 @@ func reserveVideoBilling(
 	}
 	ref := UsageSettlementRef{RequestID: "settlement:video:" + uuid.NewString(), APIKeyID: key.ID}
 	reserveCtx, cancel := context.WithTimeout(ctx, imageBillingReserveTimeout)
+	reserveCtx = context.WithValue(reserveCtx, reservationGroupContextKey{}, key.GroupID)
 	err := repo.ReserveImageSettlement(reserveCtx, ref, key.UserID, subscriptionID, amount)
 	cancel()
 	if err != nil {
@@ -120,7 +123,8 @@ func BeginVideoBillingDispatch(ctx context.Context) error {
 	}
 	outcome.mu.Lock()
 	defer outcome.mu.Unlock()
-	if outcome.dispatched {
+	accountID, _ := ctx.Value(ctxkey.AccountID).(int64)
+	if outcome.dispatched && (accountID <= 0 || accountID == outcome.upstreamAccountID) {
 		return nil
 	}
 	dispatchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -130,6 +134,7 @@ func BeginVideoBillingDispatch(ctx context.Context) error {
 		return err
 	}
 	outcome.dispatched = true
+	outcome.upstreamAccountID = accountID
 	return nil
 }
 

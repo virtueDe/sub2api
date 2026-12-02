@@ -95,6 +95,10 @@ func RegisterAdminRoutes(
 
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
+		freezeReview := admin.Group("/freeze-review", h.Admin.FreezeReview.RequireAdmin, panelRateLimiter.Heavy())
+		freezeReview.GET("", h.Admin.FreezeReview.List)
+		freezeReview.GET("/groups", h.Admin.FreezeReview.Groups)
+		freezeReview.POST("/:id/release", h.Admin.FreezeReview.Release)
 		videoTasks := admin.Group("/video-tasks", panelRateLimiter.Heavy())
 		videoTasks.GET("", h.OpenAIGateway.VideoTaskList(true))
 		videoTasks.GET("/options", h.OpenAIGateway.VideoTaskOptions(true))
