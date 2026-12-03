@@ -143,7 +143,7 @@ type videoAPINativeResolution struct {
 
 func requestedVideoAccountResolution(ctx context.Context, account *Account) (string, bool, error) {
 	resolution, present := ctx.Value(videoResolutionContextKey{}).(string)
-	if native, ok := ctx.Value(videoAPINativeResolutionContextKey{}).(videoAPINativeResolution); ok && account.VideoAPIMode() != VideoAPIModePassthrough {
+	if native, ok := ctx.Value(videoAPINativeResolutionContextKey{}).(videoAPINativeResolution); ok && !account.UsesVideoAPIPassthrough() {
 		return native.resolution, true, native.err
 	}
 	return resolution, present, nil

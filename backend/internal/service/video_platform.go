@@ -26,8 +26,10 @@ const (
 	PlatformSora     = domain.PlatformSora
 
 	VideoAPIModeCredential  = "video_api_mode"
+	VideoAPIPathCredential  = "video_api_path"
 	VideoAPIModeNative      = "native"
 	VideoAPIModePassthrough = "passthrough"
+	VideoAPIModeCustom      = "custom"
 )
 
 func IsVideoPlatform(platform string) bool { return domain.IsVideoPlatform(platform) }
@@ -88,12 +90,17 @@ func ValidateVideoAccount(platform, accountType string, credentials map[string]a
 			return fmt.Errorf("video API mode must be a string")
 		}
 	}
-	if mode := a.VideoAPIMode(); mode != VideoAPIModeNative && mode != VideoAPIModePassthrough {
+	mode := a.VideoAPIMode()
+	if mode != VideoAPIModeNative && !a.UsesVideoAPIPassthrough() {
 		return fmt.Errorf("invalid video API mode: %s", mode)
 	}
-	if a.VideoAPIMode() == VideoAPIModePassthrough {
+	if a.UsesVideoAPIPassthrough() {
 		if strings.TrimSpace(a.GetCredential("api_key")) == "" {
 			return fmt.Errorf("%s passthrough mode requires an API key", platform)
+		}
+		if mode == VideoAPIModeCustom {
+			_, err := a.customVideoAPIPath()
+			return err
 		}
 		return nil
 	}
@@ -115,6 +122,26 @@ func (a *Account) VideoAPIMode() string {
 		return VideoAPIModeNative
 	}
 	return mode
+}
+
+func (a *Account) UsesVideoAPIPassthrough() bool {
+	mode := a.VideoAPIMode()
+	return mode == VideoAPIModePassthrough || mode == VideoAPIModeCustom
+}
+
+func (a *Account) customVideoAPIPath() (string, error) {
+	raw, _ := a.Credentials[VideoAPIPathCredential].(string)
+	return validateCustomVideoAPIPath(raw)
+}
+
+func validateCustomVideoAPIPath(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	// Leave room for the provider, account, and upstream task ID in the public ID.
+	collection := strings.TrimSuffix(path, "/")
+	if clean, ok := sanitizedUpstreamPathSuffix(collection); ok && clean != "" && clean == collection && len(path) <= 512 {
+		return path, nil
+	}
+	return "", fmt.Errorf("invalid video API path: enter a path such as /v2/videos")
 }
 
 func videoAccountBaseURL(a *Account) string {

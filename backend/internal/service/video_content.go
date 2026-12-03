@@ -62,7 +62,11 @@ func (s *OpenAIGatewayService) ForwardProviderVideoContent(ctx context.Context, 
 		c.JSON(http.StatusConflict, gin.H{"error": gin.H{"type": "video_not_ready", "message": "Video is not completed"}})
 		return result, fmt.Errorf("video is not completed")
 	}
-	if endpoint.IsVideoAPIPassthrough() && videoAPIPassthroughContentURL(data) == "" {
+	passthroughURL := ""
+	if endpoint.IsVideoAPIPassthrough() {
+		passthroughURL = videoAPIPassthroughContentURL(data, key)
+	}
+	if endpoint.IsVideoAPIPassthrough() && passthroughURL == "" {
 		_, err := s.forwardVideoAPIPassthrough(ctx, c, a, endpoint, key, nil, "", true)
 		return result, err
 	}
@@ -81,7 +85,7 @@ func (s *OpenAIGatewayService) ForwardProviderVideoContent(ctx context.Context, 
 	}
 	rawURL := gjson.GetBytes(data, path).String()
 	if endpoint.IsVideoAPIPassthrough() {
-		rawURL = videoAPIPassthroughContentURL(data)
+		rawURL = passthroughURL
 	}
 	if provider == PlatformWan && rawURL == "" {
 		rawURL = gjson.GetBytes(data, "output.results.video_url").String()

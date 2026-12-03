@@ -371,6 +371,31 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it.each(['seedance', 'wan', 'kling', 'sora'])('edits and clears the custom video path for %s', async (platform) => {
+    const account = {
+      ...buildAccount(), platform, credentials: { video_api_mode: 'custom', video_api_path: '/v2/videos' },
+      credentials_status: { has_api_key: true }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="video-api-mode"]').element.value).toBe('custom')
+    const path = wrapper.get<HTMLInputElement>('[data-testid="video-api-path"]')
+    expect(path.element.value).toBe('/v2/videos')
+    expect(wrapper.find('input[placeholder="Access Key"]').exists()).toBe(false)
+    await path.setValue('/v3/videos')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
+      video_api_mode: 'custom', video_api_path: '/v3/videos'
+    })
+    await wrapper.get('[data-testid="video-api-mode"]').setValue('passthrough')
+    expect(wrapper.find('[data-testid="video-api-path"]').exists()).toBe(false)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[1]?.[1]?.credentials).toMatchObject({ video_api_mode: 'passthrough' })
+    expect(updateAccountMock.mock.calls[1]?.[1]?.credentials).not.toHaveProperty('video_api_path')
+    wrapper.unmount()
+  })
+
   it.each([true, false])('adds or rotates a Kling compatible API key (native credentials: %s)', async (nativeCredentials) => {
     const account = {
       ...buildAccount(), platform: 'kling', credentials: {},

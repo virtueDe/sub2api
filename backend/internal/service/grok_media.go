@@ -911,10 +911,10 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
 	var transferErr error
 	if !isImage {
-		captureVideoObservation(ctx, endpoint, respBody, "")
+		captureVideoObservation(ctx, endpoint, requestID, respBody, "")
 		var storedURL string
 		respBody, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, respBody, firstNonEmpty(usage.ResponseID, requestID))
-		captureVideoObservation(ctx, endpoint, nil, storedURL)
+		captureVideoObservation(ctx, endpoint, requestID, nil, storedURL)
 		if storedURL != "" {
 			resp.Header.Del("Content-Length")
 		}
@@ -1029,7 +1029,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()))
-	captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, statusBody, "")
+	captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, requestID, statusBody, "")
 	if status == "failed" || status == "expired" || status == "canceled" || status == "cancelled" {
 		c.JSON(http.StatusConflict, gin.H{"error": gin.H{"type": "video_failed", "message": "Video generation failed"}})
 		return &OpenAIForwardResult{ResponseID: strings.TrimSpace(requestID), VideoFailed: true}, fmt.Errorf("grok video task is %s", status)
@@ -1046,7 +1046,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 				logger.FromContext(ctx).Warn("media_result_transfer.grok_video_content_failed", zap.Error(transferErr))
 				writeGrokMediaErrorResponse(c, http.StatusBadGateway, "api_error", mediaResultTransferMessage, "media_result_transfer_failed")
 			} else {
-				captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, nil, storedURL)
+				captureVideoObservation(ctx, GrokMediaEndpointVideoStatus, requestID, nil, storedURL)
 				observeVideoDiagnosticLink(c.Request.Context(), storedURL)
 				c.Header("Cache-Control", "private, no-store")
 				c.Redirect(http.StatusTemporaryRedirect, storedURL)

@@ -114,7 +114,8 @@ func (s *OpenAIGatewayService) transferVideoResult(c *gin.Context, account *Acco
 		target := linksBySource[slot.source]
 		if target == "" {
 			fetch := func(ctx context.Context) ([]byte, string, error) {
-				if contentOnly && (slot.source == "" || isVideoAPIContentEndpoint(slot.source) || isGrokMediaVideoContentURL(slot.source, taskID)) {
+				if contentOnly && (slot.source == "" || isVideoAPIContentEndpoint(slot.source) ||
+					isVideoAPIPassthroughContentLink(slot.source, taskID) || isGrokMediaVideoContentURL(slot.source, taskID)) {
 					return s.fetchGeneratedVideoContent(ctx, account, endpoint, taskID)
 				}
 				return uploader.fetchGeneratedVideo(ctx, slot.source)

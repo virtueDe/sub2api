@@ -644,6 +644,10 @@ export default {
         title: 'Video API mode',
         native: 'Native protocol adapter',
         passthrough: 'Pass through /v1/videos',
+        custom: 'Custom',
+        path: 'Upstream video path',
+        pathRequired: 'Enter an upstream video path, for example /v2/videos',
+        customHint: 'Enter a path from the upstream host root, such as /v2/videos. Request fields and files use passthrough mode. Status and download requests append the task ID and /content to this path.',
         nativeHint: 'Convert unified video requests to the selected platform’s native protocol.',
         passthroughHint: 'Use an API Key with upstream /v1/videos, preserving request fields and files except configured model mappings. The upstream must return id and status, then a public url or a content endpoint. Task ownership and successful-task billing remain managed by the gateway.'
       },
