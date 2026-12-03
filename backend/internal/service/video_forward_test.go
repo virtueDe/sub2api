@@ -111,6 +111,14 @@ func TestVideoAPIPassthroughDownloadUsesAuthenticatedContentFallback(t *testing.
 }
 
 func TestUnifiedVideoAPIPassthroughPreservesMultipartReferences(t *testing.T) {
+	for _, mode := range []string{VideoAPIModePassthrough, VideoAPIModeCustom} {
+		t.Run(mode, func(t *testing.T) {
+			testVideoAPIPassthroughMultipartReferences(t, mode)
+		})
+	}
+}
+
+func testVideoAPIPassthroughMultipartReferences(t *testing.T, mode string) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	require.NoError(t, w.WriteField("model", "veo-3.1-fast"))
@@ -123,7 +131,7 @@ func TestUnifiedVideoAPIPassthroughPreservesMultipartReferences(t *testing.T) {
 	}
 	require.NoError(t, w.Close())
 	a := &Account{ID: 9, Platform: PlatformSeedance, Type: AccountTypeAPIKey, Credentials: map[string]any{
-		"api_key": "key", "base_url": "https://video.example/v1", VideoAPIModeCredential: VideoAPIModePassthrough,
+		"api_key": "key", "base_url": "https://video.example/v1", VideoAPIModeCredential: mode, VideoAPIPathCredential: "/v3/videos",
 	}}
 	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"task","status":"queued"}`)}
 	s := &OpenAIGatewayService{httpUpstream: upstream}
@@ -142,6 +150,11 @@ func TestUnifiedVideoAPIPassthroughPreservesMultipartReferences(t *testing.T) {
 	}
 	_, err = s.ForwardUnifiedVideoAPI(context.Background(), c, a, endpoint, "", body, contentType)
 	require.NoError(t, err)
+	wantPath := "/v1/videos"
+	if mode == VideoAPIModeCustom {
+		wantPath = "/v3/videos"
+	}
+	require.Equal(t, wantPath, upstream.request.URL.Path)
 	forwarded, err := io.ReadAll(upstream.request.Body)
 	require.NoError(t, err)
 	require.Equal(t, buf.Bytes(), forwarded)

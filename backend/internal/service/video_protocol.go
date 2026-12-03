@@ -104,7 +104,7 @@ func ParsePublicVideoTaskID(id string) (GrokMediaEndpoint, string, error) {
 	for _, platform := range []string{PlatformSeedance, PlatformWan, PlatformKling, PlatformSora} {
 		prefix := platform + ":passthrough:"
 		if strings.HasPrefix(key, prefix) {
-			if err := validateUpstreamPathSegment("video ID", strings.TrimPrefix(key, prefix)); err != nil {
+			if _, _, err := parseVideoAPIPassthroughTaskKey(key); err != nil {
 				return "", "", err
 			}
 			return videoAPIPassthroughStatusEndpoint(platform), key, nil
@@ -379,9 +379,9 @@ func (s *OpenAIGatewayService) writeProviderVideoResponse(c *gin.Context, resp *
 	var storedURL string
 	var transferErr error
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		captureVideoObservation(c.Request.Context(), endpoint, data, "")
+		captureVideoObservation(c.Request.Context(), endpoint, result.ResponseID, data, "")
 		data, storedURL, transferErr = s.transferVideoResult(c, account, endpoint, data, result.ResponseID)
-		captureVideoObservation(c.Request.Context(), endpoint, nil, storedURL)
+		captureVideoObservation(c.Request.Context(), endpoint, result.ResponseID, nil, storedURL)
 		if transferErr != nil {
 			logger.FromContext(c.Request.Context()).Warn("media_result_transfer.video_failed", zap.Error(transferErr))
 			resp = &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}}}
@@ -449,7 +449,7 @@ func (s *OpenAIGatewayService) FlushVideoResponse(c *gin.Context) {
 
 func unifiedVideoResponse(endpoint GrokMediaEndpoint, data []byte, result *OpenAIForwardResult) map[string]any {
 	if endpoint.IsVideoAPIPassthrough() {
-		return map[string]any{"status": normalizeVideoAPIPassthroughStatus(gjson.GetBytes(data, "status").String()), "error": gjson.GetBytes(data, "error").Value(), "metadata": map[string]string{"video_url": videoAPIPassthroughContentURL(data)}}
+		return map[string]any{"status": normalizeVideoAPIPassthroughStatus(gjson.GetBytes(data, "status").String()), "error": gjson.GetBytes(data, "error").Value(), "metadata": map[string]string{"video_url": videoAPIPassthroughContentURL(data, result.ResponseID)}}
 	}
 	provider := endpoint.VideoProvider()
 	if endpoint.IsSeedance() {

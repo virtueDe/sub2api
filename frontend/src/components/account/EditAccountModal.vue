@@ -244,10 +244,23 @@
           <select v-model="videoApiMode" class="input" data-testid="video-api-mode">
             <option value="native">{{ t('admin.accounts.videoApiMode.native') }}</option>
             <option value="passthrough">{{ t('admin.accounts.videoApiMode.passthrough') }}</option>
+            <option value="custom">{{ t('admin.accounts.videoApiMode.custom') }}</option>
           </select>
           <p class="input-hint">{{ t(`admin.accounts.videoApiMode.${videoApiMode}Hint`) }}</p>
+          <div v-if="videoApiMode === 'custom'" class="mt-3">
+            <label for="edit-video-api-path" class="input-label">{{ t('admin.accounts.videoApiMode.path') }}</label>
+            <input
+              id="edit-video-api-path"
+              v-model="videoApiPath"
+              type="text"
+              class="input font-mono"
+              data-testid="video-api-path"
+              placeholder="/v2/videos"
+              required
+            />
+          </div>
         </div>
-        <div v-if="account.platform === 'kling' && videoApiMode !== 'passthrough'" class="space-y-3">
+        <div v-if="account.platform === 'kling' && videoApiMode === 'native'" class="space-y-3">
           <label class="input-label">Kling Access Key</label>
           <input v-model="editKlingAccessKey" type="password" autocomplete="new-password" class="input font-mono" placeholder="Access Key" />
           <label class="input-label">Kling Secret Key</label>
@@ -277,7 +290,7 @@
             "
           />
           <p class="input-hint">{{ t('admin.accounts.leaveEmptyToKeep') }}</p>
-          <p v-if="account.platform === 'kling' && videoApiMode !== 'passthrough'" class="input-hint">{{ t('admin.accounts.klingApiKeyHint') }}</p>
+          <p v-if="account.platform === 'kling' && videoApiMode === 'native'" class="input-hint">{{ t('admin.accounts.klingApiKeyHint') }}</p>
         </div>
 
         <!-- Model Restriction Section (不适用于 Antigravity) -->
@@ -3709,6 +3722,7 @@ const editKlingAccessKey = ref('')
 const editKlingSecretKey = ref('')
 const videoModelRoutes = ref<VideoModelRouteRow[]>([])
 const videoApiMode = ref('native')
+const videoApiPath = ref('')
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
 // account_mode 决定额度/余额监控路径，api_protocol 决定转发端点与格式；
@@ -4682,7 +4696,10 @@ const applyOpenAIModelMappingCredentials = (credentials: Record<string, unknown>
 
 const syncFormFromAccount = (newAccount: Account | null) => {
   videoModelRoutes.value = readVideoModelRoutes(newAccount?.credentials?.video_model_routes)
-  videoApiMode.value = newAccount?.credentials?.video_api_mode === 'passthrough' ? 'passthrough' : 'native'
+  const mode = newAccount?.credentials?.video_api_mode
+  videoApiMode.value = mode === 'custom' || mode === 'passthrough' ? mode : 'native'
+  const path = newAccount?.credentials?.video_api_path
+  videoApiPath.value = typeof path === 'string' ? path : ''
   if (!newAccount) {
     return
   }
@@ -5836,12 +5853,22 @@ const handleSubmit = async () => {
         props.account.credentials_status?.has_api_key ?? Boolean(currentCredentials.api_key)
       if (isVideoPlatform(props.account.platform)) {
         newCredentials.video_api_mode = videoApiMode.value
+        if (videoApiMode.value === 'custom') {
+          const path = videoApiPath.value.trim()
+          if (!path) {
+            appStore.showError(t('admin.accounts.videoApiMode.pathRequired'))
+            return
+          }
+          newCredentials.video_api_path = path
+        } else {
+          delete newCredentials.video_api_path
+        }
         const result = buildVideoModelRoutes(videoModelRoutes.value, buildModelRestrictionMapping())
         if (result.error) { appStore.showError(t(`admin.accounts.videoRoutes.errors.${result.error}`)); return }
         if (Object.keys(result.routes).length) newCredentials.video_model_routes = result.routes
         else delete newCredentials.video_model_routes
       }
-      if (props.account.platform === 'kling' && videoApiMode.value !== 'passthrough') {
+      if (props.account.platform === 'kling' && videoApiMode.value === 'native') {
         const hasAccessKey = !!editKlingAccessKey.value.trim() || (props.account.credentials_status?.has_kling_access_key ?? !!currentCredentials.kling_access_key)
         const hasSecretKey = !!editKlingSecretKey.value.trim() || (props.account.credentials_status?.has_kling_secret_key ?? !!currentCredentials.kling_secret_key)
         if (hasAccessKey !== hasSecretKey) {

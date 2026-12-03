@@ -1622,10 +1622,23 @@
           <select v-model="videoApiMode" class="input" data-testid="video-api-mode">
             <option value="native">{{ t('admin.accounts.videoApiMode.native') }}</option>
             <option value="passthrough">{{ t('admin.accounts.videoApiMode.passthrough') }}</option>
+            <option value="custom">{{ t('admin.accounts.videoApiMode.custom') }}</option>
           </select>
           <p class="input-hint">{{ t(`admin.accounts.videoApiMode.${videoApiMode}Hint`) }}</p>
+          <div v-if="videoApiMode === 'custom'" class="mt-3">
+            <label for="create-video-api-path" class="input-label">{{ t('admin.accounts.videoApiMode.path') }}</label>
+            <input
+              id="create-video-api-path"
+              v-model="videoApiPath"
+              type="text"
+              class="input font-mono"
+              data-testid="video-api-path"
+              placeholder="/v2/videos"
+              required
+            />
+          </div>
         </div>
-        <div v-if="form.platform === 'kling' && videoApiMode !== 'passthrough'" class="space-y-3">
+        <div v-if="form.platform === 'kling' && videoApiMode === 'native'" class="space-y-3">
           <label class="input-label">Kling Access Key</label>
           <input v-model="klingAccessKey" type="password" autocomplete="new-password" class="input font-mono" placeholder="Access Key" />
           <label class="input-label">Kling Secret Key</label>
@@ -1636,7 +1649,7 @@
           <input
             v-model="apiKeyValue"
             type="password"
-            :required="videoApiMode === 'passthrough' || form.platform !== 'kling' || !(klingAccessKey.trim() && klingSecretKey.trim())"
+            :required="videoApiMode !== 'native' || form.platform !== 'kling' || !(klingAccessKey.trim() && klingSecretKey.trim())"
             class="input font-mono"
             :placeholder="apiKeyValuePlaceholder"
           />
@@ -4371,7 +4384,7 @@ const baseUrlHint = computed(() => {
 })
 
 const apiKeyHint = computed(() => {
-  if (form.platform === 'kling' && videoApiMode.value !== 'passthrough') return t('admin.accounts.klingApiKeyHint')
+  if (form.platform === 'kling' && videoApiMode.value === 'native') return t('admin.accounts.klingApiKeyHint')
   if (isVideoPlatform(form.platform)) return ''
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
@@ -4513,6 +4526,7 @@ const klingAccessKey = ref('')
 const klingSecretKey = ref('')
 const videoModelRoutes = ref<VideoModelRouteRow[]>([])
 const videoApiMode = ref('native')
+const videoApiPath = ref('')
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
   upstreamGroupSyncEnabled.value = enabled
@@ -5314,6 +5328,7 @@ watch(
   (newPlatform) => {
     videoModelRoutes.value = []
     videoApiMode.value = 'native'
+    videoApiPath.value = ''
     // Reset base URL based on platform
     if (isVideoPlatform(newPlatform)) {
       accountCategory.value = 'apikey'
@@ -5822,6 +5837,7 @@ const resetForm = () => {
   klingSecretKey.value = ''
   videoModelRoutes.value = []
   videoApiMode.value = 'native'
+  videoApiPath.value = ''
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
@@ -6306,11 +6322,11 @@ const handleSubmit = async () => {
   // For apikey type, create directly
   const hasKlingAccessKey = !!klingAccessKey.value.trim()
   const hasKlingSecretKey = !!klingSecretKey.value.trim()
-  if (form.platform === 'kling' && videoApiMode.value !== 'passthrough' && hasKlingAccessKey !== hasKlingSecretKey) {
+  if (form.platform === 'kling' && videoApiMode.value === 'native' && hasKlingAccessKey !== hasKlingSecretKey) {
     appStore.showError(t('admin.accounts.klingKeyPairRequired'))
     return
   }
-  if (!apiKeyValue.value.trim() && !(form.platform === 'kling' && videoApiMode.value !== 'passthrough' && hasKlingAccessKey && hasKlingSecretKey)) {
+  if (!apiKeyValue.value.trim() && !(form.platform === 'kling' && videoApiMode.value === 'native' && hasKlingAccessKey && hasKlingSecretKey)) {
     appStore.showError(t('admin.accounts.pleaseEnterApiKey'))
     return
   }
@@ -6334,13 +6350,21 @@ const handleSubmit = async () => {
   }
   if (isVideoPlatform(form.platform)) {
     credentials.video_api_mode = videoApiMode.value
+    if (videoApiMode.value === 'custom') {
+      const path = videoApiPath.value.trim()
+      if (!path) {
+        appStore.showError(t('admin.accounts.videoApiMode.pathRequired'))
+        return
+      }
+      credentials.video_api_path = path
+    }
     const result = buildVideoModelRoutes(videoModelRoutes.value, buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value))
     if (result.error) { appStore.showError(t(`admin.accounts.videoRoutes.errors.${result.error}`)); return }
     if (Object.keys(result.routes).length) credentials.video_model_routes = result.routes
   }
   if (form.platform === 'kling') {
     if (!apiKeyValue.value.trim()) delete credentials.api_key
-    if (videoApiMode.value !== 'passthrough' && hasKlingAccessKey && hasKlingSecretKey) {
+    if (videoApiMode.value === 'native' && hasKlingAccessKey && hasKlingSecretKey) {
       credentials.kling_access_key = klingAccessKey.value.trim()
       credentials.kling_secret_key = klingSecretKey.value.trim()
     }

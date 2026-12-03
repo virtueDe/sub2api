@@ -772,6 +772,10 @@ export default {
         title: '视频接口模式',
         native: '原生协议适配',
         passthrough: '透传 /v1/videos',
+        custom: '自定义',
+        path: '上游视频路径',
+        pathRequired: '请输入上游视频路径，例如 /v2/videos',
+        customHint: '填写从上游域名根目录开始的路径，例如 /v2/videos。请求参数和文件按透传模式发送，查询和下载在此路径后追加任务 ID 和 /content。',
         nativeHint: '将统一视频请求转换为所选平台的原生协议。',
         passthroughHint: '使用 API Key 调用上游 /v1/videos，保留请求字段和文件；仅应用已配置的模型映射。上游需返回 id、status，完成后返回公网 url 或提供 content 下载接口。任务归属和成功计费仍由系统管理。'
       },

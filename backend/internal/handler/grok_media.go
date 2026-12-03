@@ -510,7 +510,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		)
 
 		account := selection.Account
-		if unifiedCreate && account.VideoAPIMode() == service.VideoAPIModePassthrough {
+		if unifiedCreate && account.UsesVideoAPIPassthrough() {
 			if pricingErr := h.gatewayService.ValidateVideoAPIPassthroughPricing(requestCtx, apiKey, account, requestInfo); pricingErr != nil {
 				h.errorResponse(c, 400, "video_pricing_required", pricingErr.Error())
 				return

@@ -32,6 +32,30 @@ func TestSchedulerMetadataKeepsOpenAICapabilities(t *testing.T) {
 	require.True(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilitySeedance))
 }
 
+func TestSchedulerMetadataKeepsVideoAdmissionCredentials(t *testing.T) {
+	routes := map[string]any{
+		"public-video": map[string]any{
+			"default_resolution": "720p",
+			"targets":            map[string]any{"720p": "upstream-video"},
+		},
+	}
+	account := service.Account{
+		Platform: service.PlatformKling,
+		Type:     service.AccountTypeAPIKey,
+		Credentials: map[string]any{
+			service.VideoAPIModeCredential:     service.VideoAPIModeCustom,
+			service.VideoModelRoutesCredential: routes,
+			service.VideoAPIPathCredential:     "/v2/videos",
+		},
+	}
+
+	projected := buildSchedulerMetadataAccount(account)
+
+	require.True(t, projected.UsesVideoAPIPassthrough())
+	require.Equal(t, routes, projected.Credentials[service.VideoModelRoutesCredential])
+	require.NotContains(t, projected.Credentials, service.VideoAPIPathCredential)
+}
+
 func TestSchedulerMetadataDropsUnlistedCredentials(t *testing.T) {
 	account := service.Account{
 		ID:       2,

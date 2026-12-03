@@ -149,7 +149,7 @@ func PrepareVideoAPIRequest(c *gin.Context, platform string, body []byte) (GrokM
 	if _, err := ParseVideoAPIRoutingRequest(contentType, body); err != nil {
 		return "", nil, "", err
 	}
-	endpoint := map[string]GrokMediaEndpoint{PlatformSeedance: SeedanceEndpointCreate, PlatformWan: "wan_create", PlatformKling: "kling_text_create", PlatformSora: "sora_create"}[platform]
+	endpoint := unifiedVideoCreateEndpoint(platform)
 	if endpoint == "" {
 		return "", nil, "", fmt.Errorf("unsupported video platform")
 	}
@@ -159,12 +159,27 @@ func PrepareVideoAPIRequest(c *gin.Context, platform string, body []byte) (GrokM
 	return endpoint, body, contentType, nil
 }
 
+func unifiedVideoCreateEndpoint(platform string) GrokMediaEndpoint {
+	switch platform {
+	case PlatformSeedance:
+		return SeedanceEndpointCreate
+	case PlatformWan:
+		return "wan_create"
+	case PlatformKling:
+		return "kling_text_create"
+	case PlatformSora:
+		return "sora_create"
+	default:
+		return ""
+	}
+}
+
 func SetMeteredUnifiedVideoInput(c *gin.Context, body []byte, contentType string, billing *VideoReferenceBilling) {
 	c.Set(videoUnifiedInputKey, unifiedVideoInput{body: body, contentType: contentType, verifiedReferenceURLs: billing.verifiedURLs})
 }
 
 func (s *OpenAIGatewayService) ForwardUnifiedVideoAPI(ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint, taskKey string, body []byte, contentType string) (*OpenAIForwardResult, error) {
-	if endpoint.IsVideoAPIPassthrough() || (endpoint.IsGenerationRequest() && account.VideoAPIMode() == VideoAPIModePassthrough) {
+	if endpoint.IsVideoAPIPassthrough() || (endpoint.IsGenerationRequest() && account.UsesVideoAPIPassthrough()) {
 		return s.forwardVideoAPIPassthrough(ctx, c, account, endpoint, taskKey, body, contentType, false)
 	}
 	if endpoint.IsGenerationRequest() {
@@ -180,22 +195,68 @@ func (s *OpenAIGatewayService) ForwardUnifiedVideoAPI(ctx context.Context, c *gi
 	return s.ForwardVideoProvider(ctx, c, account, endpoint, taskKey, body, contentType)
 }
 
-func buildVideoAPIPassthroughURL(base, id string, content bool) (string, error) {
-	base = strings.TrimRight(base, "/")
-	if !strings.HasSuffix(base, "/v1") {
-		base += "/v1"
+func buildVideoAPIPassthroughURL(base, customPath, id string, content bool) (string, error) {
+	if customPath == "" {
+		base = strings.TrimRight(base, "/")
+		if !strings.HasSuffix(base, "/v1") {
+			base += "/v1"
+		}
+		base += "/videos"
+	} else {
+		// The Base URL has already passed the outbound URL policy. An absolute
+		// path replaces its path prefix and cannot replace the upstream host.
+		upstream, err := url.Parse(base)
+		if err != nil {
+			return "", err
+		}
+		base = upstream.Scheme + "://" + upstream.Host + customPath
 	}
-	base += "/videos"
 	if id != "" {
 		if err := validateUpstreamPathSegment("video task ID", id); err != nil {
 			return "", err
 		}
-		base += "/" + id
+		base = strings.TrimSuffix(base, "/") + "/" + id
 	}
 	if content {
 		base += "/content"
 	}
 	return base, nil
+}
+
+// Legacy keys identify the fixed /v1/videos collection. Custom keys include the
+// account and the submitted path so old jobs survive config edits and providers
+// can reuse an upstream ID on different accounts or paths.
+func parseVideoAPIPassthroughTaskKey(key string) (customPath, id string, err error) {
+	_, tail, ok := strings.Cut(key, ":passthrough:")
+	if !ok {
+		return "", "", fmt.Errorf("invalid video task key")
+	}
+	id = tail
+	if account, remainder, custom := strings.Cut(tail, ":"); custom {
+		if _, err := strconv.ParseUint(account, 10, 64); err != nil {
+			return "", "", fmt.Errorf("invalid video task key")
+		}
+		rawPath, taskID, found := strings.Cut(remainder, ":")
+		if !found {
+			return "", "", fmt.Errorf("invalid video task key")
+		}
+		customPath, err = validateCustomVideoAPIPath(rawPath)
+		if err != nil || customPath != rawPath {
+			return "", "", fmt.Errorf("invalid video task key")
+		}
+		id = taskID
+	}
+	if !isSafeUpstreamPathSegment(id) {
+		return "", "", fmt.Errorf("invalid video task ID")
+	}
+	return customPath, id, nil
+}
+
+func videoAPIPassthroughTaskKey(endpoint GrokMediaEndpoint, accountID int64, customPath, id string) string {
+	if customPath == "" {
+		return VideoProviderTaskKey(endpoint, id)
+	}
+	return fmt.Sprintf("%s%d:%s:%s", VideoProviderTaskKey(endpoint, ""), accountID, customPath, id)
 }
 
 func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint, taskKey string, body []byte, contentType string, content bool) (*OpenAIForwardResult, error) {
@@ -215,9 +276,16 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		return nil, fmt.Errorf("video passthrough account missing API key")
 	}
 	result := &OpenAIForwardResult{ResponseID: taskKey}
-	method, id := http.MethodGet, ""
+	method := http.MethodGet
+	var customPath, id string
 	passthroughEndpoint := videoAPIPassthroughStatusEndpoint(account.Platform)
 	if taskKey == "" {
+		if account.VideoAPIMode() == VideoAPIModeCustom {
+			customPath, err = account.customVideoAPIPath()
+			if err != nil {
+				return nil, err
+			}
+		}
 		info, err := ParseVideoAPIRoutingRequest(contentType, body)
 		if err != nil {
 			return nil, err
@@ -240,12 +308,18 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		}
 		method = http.MethodPost
 	} else {
-		id = videoProviderTaskID(passthroughEndpoint, taskKey)
+		if !strings.HasPrefix(taskKey, VideoProviderTaskKey(passthroughEndpoint, "")) {
+			return nil, fmt.Errorf("video task platform does not match the account")
+		}
+		customPath, id, err = parseVideoAPIPassthroughTaskKey(taskKey)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if content && c.Request.Method == http.MethodHead {
 		method = http.MethodHead
 	}
-	target, err := buildVideoAPIPassthroughURL(base, id, content)
+	target, err := buildVideoAPIPassthroughURL(base, customPath, id, content)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +374,7 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		if err := validateUpstreamPathSegment("video task ID", id); err != nil {
 			return nil, err
 		}
-		result.ResponseID = VideoProviderTaskKey(passthroughEndpoint, id)
+		result.ResponseID = videoAPIPassthroughTaskKey(passthroughEndpoint, account.ID, customPath, strings.TrimSpace(id))
 		data, err = sjson.SetBytes(data, "data.task_id", PublicVideoTaskID(result.ResponseID))
 		if err != nil {
 			return nil, err
@@ -323,7 +397,7 @@ func (s *OpenAIGatewayService) forwardVideoAPIPassthrough(ctx context.Context, c
 		if err := validateUpstreamPathSegment("video task ID", id); err != nil {
 			return nil, err
 		}
-		result.ResponseID = VideoProviderTaskKey(passthroughEndpoint, id)
+		result.ResponseID = videoAPIPassthroughTaskKey(passthroughEndpoint, account.ID, customPath, strings.TrimSpace(id))
 		result.VideoFailed = normalizeVideoAPIPassthroughStatus(gjson.GetBytes(data, "status").String()) == "failed"
 	} else {
 		parseVideoAPIPassthroughCompletion(data, result)
@@ -357,15 +431,29 @@ func parseVideoAPIPassthroughCompletion(data []byte, result *OpenAIForwardResult
 	}
 }
 
-func videoAPIPassthroughContentURL(data []byte) string {
+func videoAPIPassthroughContentURL(data []byte, key string) string {
 	for _, path := range []string{"url", "output.0.url"} {
 		value := gjson.GetBytes(data, path).String()
 		target, err := url.Parse(value)
-		if err == nil && target.Scheme == "https" && target.Host != "" && target.User == nil && !isVideoAPIContentEndpoint(target.Path) {
+		if err == nil && target.Scheme == "https" && target.Host != "" && target.User == nil && !isVideoAPIPassthroughContentPath(target.Path, key) {
 			return value
 		}
 	}
 	return ""
+}
+
+func isVideoAPIPassthroughContentPath(path, key string) bool {
+	if isVideoAPIContentEndpoint(path) {
+		return true
+	}
+	collection, id, err := parseVideoAPIPassthroughTaskKey(key)
+	return err == nil && collection != "" &&
+		strings.TrimRight(path, "/") == strings.TrimSuffix(collection, "/")+"/"+id+"/content"
+}
+
+func isVideoAPIPassthroughContentLink(value, taskKey string) bool {
+	target, err := url.Parse(value)
+	return err == nil && isVideoAPIPassthroughContentPath(target.Path, taskKey)
 }
 
 func isVideoAPIContentEndpoint(path string) bool {
@@ -392,7 +480,7 @@ func videoAPIPassthroughResponse(data []byte, result *OpenAIForwardResult) ([]by
 	// Public URLs, progress, media_id and vendor extensions are preserved.
 	// Only providers without a direct URL need the authenticated content proxy.
 	if err == nil && gjson.GetBytes(data, "status").String() == "completed" {
-		if url := videoAPIPassthroughContentURL(data); url != "" {
+		if url := videoAPIPassthroughContentURL(data, result.ResponseID); url != "" {
 			data, err = sjson.SetBytes(data, "url", url)
 		} else {
 			contentURL := "/v1/videos/" + PublicVideoTaskID(result.ResponseID) + "/content"

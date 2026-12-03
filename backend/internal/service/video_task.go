@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -130,6 +131,10 @@ func DisplayVideoTaskID(platform, key string, unified bool) string {
 	if endpoint.IsSeedance() {
 		return strings.TrimPrefix(key, "seedance:")
 	}
+	if endpoint.IsVideoAPIPassthrough() {
+		_, id, _ := parseVideoAPIPassthroughTaskKey(key)
+		return id
+	}
 	return videoProviderTaskID(endpoint, key)
 }
 
@@ -174,13 +179,18 @@ func captureVideoDispatch(ctx context.Context, req *http.Request, body []byte) e
 	return capture.Dispatch(ctx, ParseVideoTaskInput(contentType, body), captureVideoTaskParameters(req, body))
 }
 
-func captureVideoObservation(ctx context.Context, endpoint GrokMediaEndpoint, body []byte, storedURL string) {
+func captureVideoObservation(ctx context.Context, endpoint GrokMediaEndpoint, taskKey string, body []byte, storedURL string) {
 	capture, _ := ctx.Value(videoTaskCaptureKey{}).(*VideoTaskCapture)
 	if capture == nil {
 		return
 	}
 	if len(body) > 0 {
 		capture.Observation = ParseVideoTaskObservation(endpoint, body, time.Now())
+		if endpoint.IsVideoAPIPassthrough() {
+			capture.Observation.ResultURLs = slices.DeleteFunc(capture.Observation.ResultURLs, func(link string) bool {
+				return isVideoAPIPassthroughContentLink(link, taskKey)
+			})
+		}
 	}
 	if storedURL = videoTaskURL(storedURL); storedURL != "" {
 		capture.Observation.ResultURLs = []string{storedURL}

@@ -1086,6 +1086,10 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 		result.LongContextInheritedCount = inheritedCount
 	}
+	_, changesRoutes := input.Credentials[VideoModelRoutesCredential]
+	_, changesMapping := input.Credentials["model_mapping"]
+	_, changesVideoMode := input.Credentials[VideoAPIModeCredential]
+	_, changesVideoPath := input.Credentials[VideoAPIPathCredential]
 	if len(input.Credentials) > 0 {
 		for _, account := range cachedTargets {
 			if account == nil {
@@ -1101,24 +1105,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if err := NormalizeOpenAIImageCredentials(account.Platform, account.Type, merged); err != nil {
 				return nil, err
 			}
-		}
-	}
-	_, changesRoutes := input.Credentials[VideoModelRoutesCredential]
-	_, changesMapping := input.Credentials["model_mapping"]
-	if changesRoutes || changesMapping {
-		for _, account := range cachedTargets {
-			if account == nil {
-				continue
-			}
-			merged := make(map[string]any, len(account.Credentials)+len(input.Credentials))
-			for key, value := range account.Credentials {
-				merged[key] = value
-			}
-			for key, value := range input.Credentials {
-				merged[key] = value
-			}
-			if err := validateVideoModelRoutes(account.Platform, merged); err != nil {
-				return nil, err
+			if changesVideoMode || changesVideoPath || account.VideoAPIMode() == VideoAPIModeCustom {
+				if err := ValidateVideoAccount(account.Platform, account.Type, merged); err != nil {
+					return nil, err
+				}
+			} else if changesRoutes || changesMapping {
+				if err := validateVideoModelRoutes(account.Platform, merged); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

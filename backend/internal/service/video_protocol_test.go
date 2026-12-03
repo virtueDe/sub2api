@@ -91,12 +91,33 @@ func TestVideoAPIPassthroughURL(t *testing.T) {
 		{"https://example.com/v1", "task-1", false, "https://example.com/v1/videos/task-1"},
 		{"https://example.com/proxy/api/v1/", "task-1", true, "https://example.com/proxy/api/v1/videos/task-1/content"},
 	} {
-		got, err := buildVideoAPIPassthroughURL(tc.base, tc.taskID, tc.content)
+		got, err := buildVideoAPIPassthroughURL(tc.base, "", tc.taskID, tc.content)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
-	_, err := buildVideoAPIPassthroughURL("https://example.com", "../private", false)
+	_, err := buildVideoAPIPassthroughURL("https://example.com", "", "../private", false)
 	require.Error(t, err)
+}
+
+func TestCustomVideoAPIPathValidation(t *testing.T) {
+	for _, platform := range []string{PlatformSeedance, PlatformWan, PlatformKling, PlatformSora} {
+		for _, path := range []string{"/v2/videos", "/api/v3/video-generation/", " /v3/videos "} {
+			require.NoError(t, ValidateVideoAccount(platform, AccountTypeAPIKey, map[string]any{
+				"api_key": "key", VideoAPIModeCredential: VideoAPIModeCustom, VideoAPIPathCredential: path,
+			}))
+		}
+	}
+	for _, path := range []any{nil, 3, "", "/", "v2/videos", "https://example.com/v2/videos",
+		"//example.com/v2/videos", "/v2//videos", "/v2/../videos", "/v2/%2e/videos", "/v2/videos?key=value",
+		"/v2/videos#fragment", `/v2\videos`, "/v2/ videos", "/v2/videos /"} {
+		require.ErrorContains(t, ValidateVideoAccount(PlatformKling, AccountTypeAPIKey, map[string]any{
+			"api_key": "key", VideoAPIModeCredential: VideoAPIModeCustom, VideoAPIPathCredential: path,
+		}), "path")
+	}
+	require.ErrorContains(t, ValidateVideoAccount(PlatformKling, AccountTypeAPIKey, map[string]any{
+		"kling_access_key": "access", "kling_secret_key": "secret",
+		VideoAPIModeCredential: VideoAPIModeCustom, VideoAPIPathCredential: "/v2/videos",
+	}), "API key")
 }
 
 func TestVideoAPIPassthroughCompletion(t *testing.T) {
