@@ -496,7 +496,7 @@ func TestGatewayRoutesOpenAICountTokensPathIsRegistered(t *testing.T) {
 }
 
 func TestStudioVideoAssetRouteRejectsOtherGroupAndIgnoresClaimedGroup(t *testing.T) {
-	router := newGatewayRoutesTestRouter(service.PlatformKling)
+	router := newGatewayRoutesTestRouter(service.PlatformOpenAI)
 	req := httptest.NewRequest(http.MethodPost, "/v1/studio/video-assets?group_id=64", strings.NewReader("file"))
 	req.Header.Set("X-Group-ID", "64")
 	req.Header.Set("Content-Type", "image/png")
@@ -522,12 +522,22 @@ func TestStudioVideoAssetRouteServesStoredMedia(t *testing.T) {
 		OpenAIGateway: handler.NewOpenAIGatewayHandler(gateway, nil, nil, nil, nil, nil, nil, nil, cfg),
 		AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
 	}, func(c *gin.Context) {
-		if c.GetHeader("Authorization") != "Bearer sdj-test-key" {
+		var groupID int64
+		switch c.GetHeader("Authorization") {
+		case "Bearer group-59":
+			groupID = 59
+		case "Bearer group-63":
+			groupID = 63
+		case "Bearer group-64":
+			groupID = 64
+		default:
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
-		groupID := int64(64)
-		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{GroupID: &groupID})
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, Platform: service.PlatformKling},
+		})
 		c.Next()
 	}, nil, nil, nil, nil, nil, cfg)
 
@@ -536,18 +546,22 @@ func TestStudioVideoAssetRouteServesStoredMedia(t *testing.T) {
 	router.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodPost, path, strings.NewReader(image)))
 	require.Equal(t, http.StatusUnauthorized, unauthenticated.Code)
 
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(image))
-	req.Header.Set("Authorization", "Bearer sdj-test-key")
-	req.Header.Set("Content-Type", "image/png")
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, req)
-	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
-	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	for _, name := range []string{"group-59", "group-63", "group-64"} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(image))
+			req.Header.Set("Authorization", "Bearer "+name)
+			req.Header.Set("Content-Type", "image/png")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
 
-	var payload struct{ URL string }
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
-	download := httptest.NewRecorder()
-	local.ServeHTTP(download, httptest.NewRequest(http.MethodGet, payload.URL, nil))
-	require.Equal(t, http.StatusOK, download.Code)
-	require.Equal(t, image, download.Body.String())
+			var payload struct{ URL string }
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &payload))
+			download := httptest.NewRecorder()
+			local.ServeHTTP(download, httptest.NewRequest(http.MethodGet, payload.URL, nil))
+			require.Equal(t, http.StatusOK, download.Code)
+			require.Equal(t, image, download.Body.String())
+		})
+	}
 }

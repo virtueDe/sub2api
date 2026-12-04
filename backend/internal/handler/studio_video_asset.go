@@ -16,7 +16,7 @@ func (h *OpenAIGatewayHandler) UploadStudioVideoAsset(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "请使用有效的 API Key")
 		return
 	}
-	if key.GroupID == nil || *key.GroupID != service.StudioSDJGroupID {
+	if key.GroupID == nil || key.Group == nil || !service.IsVideoPlatform(key.Group.Platform) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", "当前分组不支持上传视频素材")
 		return
 	}

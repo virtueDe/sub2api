@@ -12,11 +12,7 @@ import (
 	"go.uber.org/zap"
 )
 
-const (
-	// StudioSDJGroupID is the SDJ group backed by Mai Token.
-	StudioSDJGroupID         = 64
-	StudioVideoAssetMaxBytes = 64 << 20
-)
+const StudioVideoAssetMaxBytes = 64 << 20
 
 func (s *OpenAIGatewayService) StoreStudioVideoAsset(ctx context.Context, data []byte, declaredType string) (string, error) {
 	contentType, extension := studioVideoAssetType(data, declaredType)
