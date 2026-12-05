@@ -24,14 +24,12 @@ func waitImageQueue(t *testing.T, budget *BodyMemoryBudget, n int) {
 
 func TestImageMemoryFairQueueAndCancel(t *testing.T) {
 	b := NewBodyMemoryBudget(1024)
-	first, err := b.acquireImageMemory(context.Background(), 1, b.imageLimit())
-	require.NoError(t, err)
+	require.NoError(t, b.acquireImageMemory(context.Background(), 1, b.imageLimit()))
 	ready := make(chan func(), 3)
 	start := func(user int64, ctx context.Context, result chan<- func()) {
 		go func() {
-			release, err := b.acquireImageMemory(ctx, user, b.imageLimit())
-			if err == nil {
-				result <- release
+			if b.acquireImageMemory(ctx, user, b.imageLimit()) == nil {
+				result <- func() { b.releaseImageMemory(b.imageLimit()) }
 			}
 		}()
 	}
@@ -47,7 +45,7 @@ func TestImageMemoryFairQueueAndCancel(t *testing.T) {
 	waitImageQueue(t, b, 4)
 	cancel()
 	waitImageQueue(t, b, 3)
-	first()
+	b.releaseImageMemory(b.imageLimit())
 	select {
 	case leave := <-ready:
 		leave()
@@ -77,7 +75,7 @@ func TestImageMemoryDetachedAndNestedOwners(t *testing.T) {
 	b := NewBodyMemoryBudget(32 << 20)
 	base, releaseBase := WithRequestBodyMemoryBudget(context.Background(), b)
 	defer releaseBase()
-	ctx, release, err := AdmitImageRequestMemory(base, 1, -1, false)
+	ctx, release, err := AdmitImageRequestMemory(base, 1, -1)
 	require.NoError(t, err)
 	req := httptest.NewRequest("POST", "/", bytes.NewReader([]byte("short"))).WithContext(ctx)
 	req.ContentLength = -1
@@ -99,17 +97,100 @@ func TestImageMemoryDetachedAndNestedOwners(t *testing.T) {
 	require.Zero(t, requestBodyBudgetUsed(b))
 }
 
+func TestImageMemoryQueuesEntireSingleUserBatchBeforeRead(t *testing.T) {
+	b := NewBodyMemoryBudget(32 << 20)
+	base, closeBase := WithRequestBodyMemoryBudget(t.Context(), b)
+	defer closeBase()
+	ctx, cancel := context.WithTimeout(base, 5*time.Second)
+	defer cancel()
+	_, release, err := AdmitImageRequestMemory(ctx, 1, -1)
+	require.NoError(t, err)
+	defer release()
+	const edits = 200
+	results := make(chan error, edits)
+	for range edits {
+		go func() {
+			_, done, err := AdmitImageRequestMemory(ctx, 1, ImageMultipartUnknownLength)
+			if err == nil {
+				done()
+			}
+			results <- err
+		}()
+	}
+	waitImageQueue(t, b, edits)
+	release()
+	for range edits {
+		require.NoError(t, <-results)
+	}
+	require.Zero(t, requestBodyBudgetUsed(b))
+}
+
 func TestImageMemoryGrowthAndFailedConversionNeverWait(t *testing.T) {
 	b := NewBodyMemoryBudget(8 << 20)
 	base, done := WithRequestBodyMemoryBudget(context.Background(), b)
 	defer done()
-	ctx, release, err := AdmitImageRequestMemory(base, 1, 16, false)
+	ctx, release, err := AdmitImageRequestMemory(base, 1, 16)
 	require.NoError(t, err)
 	require.NoError(t, ReserveRequestBodyMemory(ctx, 3<<20), "URL conversion may grow a small ingress envelope")
 	require.ErrorIs(t, ReserveRequestBodyMemory(ctx, 8<<20), ErrRequestBodyMemoryBudget)
 	require.LessOrEqual(t, requestBodyBudgetUsed(b), b.imageLimit())
 	release()
 	require.Zero(t, requestBodyBudgetUsed(b))
+}
+
+func TestFinishImagePreparationPreservesOtherOwnersAndAllowsRegrowth(t *testing.T) {
+	b := NewBodyMemoryBudget(32 << 20)
+	base, closeBase := WithRequestBodyMemoryBudget(context.Background(), b)
+	defer closeBase()
+	request, closeRequest, err := AdmitImageRequestMemory(base, 1, -1)
+	require.NoError(t, err)
+	require.NoError(t, ReserveRequestBodyMemory(request, 2<<20))
+	task, closeTask, err := DetachRequestBodyMemory(request, 2<<20)
+	require.NoError(t, err)
+	attempt, closeAttempt := WithRequestBodyMemoryScope(task)
+	require.NoError(t, ReserveRequestBodyMemory(attempt, 8<<20))
+	FinishImagePreparation(attempt, 1<<20)
+	FinishImagePreparation(attempt, 1<<20)
+	require.EqualValues(t, 3<<20, requestBodyBudgetUsed(b))
+	closeRequest()
+	closeTask()
+	FinishImagePreparation(task, 0) // A closed owner cannot return a live attempt's charge.
+	require.NoError(t, ReserveRequestBodyMemory(attempt, 4<<20))
+	require.ErrorIs(t, ReserveRequestBodyMemory(attempt, b.imageLimit()), ErrRequestBodyMemoryBudget)
+	closeAttempt()
+	closeAttempt()
+	require.Zero(t, requestBodyBudgetUsed(b))
+	require.Zero(t, b.images.used)
+}
+
+func TestPreparedImageEditsShareBudgetWhileAwaitingUpstream(t *testing.T) {
+	// Model only the byte reservations so production-sized concurrency does
+	// not require gigabytes of test data. Keep all requests alive together.
+	const edits = 95
+	const size = 3426 << 10
+	const retained = 3*size + (64 << 10)
+	b := NewBodyMemoryBudget(3997 << 20)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	require.Greater(t, edits*(imageMemoryExpansion*size+imageMemoryFixed), b.imageLimit())
+	t.Cleanup(func() {
+		require.Zero(t, requestBodyBudgetUsed(b))
+		require.Zero(t, b.images.used)
+	})
+	for range edits {
+		base, closeBase := WithRequestBodyMemoryBudget(ctx, b)
+		t.Cleanup(closeBase)
+		req, closeRequest, err := AdmitImageRequestMemory(base, 1, size)
+		require.NoError(t, err)
+		t.Cleanup(closeRequest)
+		require.NoError(t, ReserveRequestBodyMemory(req, size))
+		attempt, closeAttempt := WithRequestBodyMemoryScope(req)
+		t.Cleanup(closeAttempt)
+		require.NoError(t, ReserveImageWorkingMemory(attempt, size, 8))
+		FinishImagePreparation(attempt, retained)
+	}
+	require.EqualValues(t, edits*(size+retained), requestBodyBudgetUsed(b))
+	t.Logf("%d edits awaiting upstream, %.2f GiB reserved", edits, float64(requestBodyBudgetUsed(b))/(1<<30))
 }
 
 func TestImageMemoryMixedBurst88(t *testing.T) {
@@ -133,7 +214,7 @@ func TestImageMemoryMixedBurst88(t *testing.T) {
 			}
 			base, closeBase := WithRequestBodyMemoryBudget(ctx, b)
 			defer closeBase()
-			requestCtx, release, err := AdmitImageRequestMemory(base, user, int64(size), false)
+			requestCtx, release, err := AdmitImageRequestMemory(base, user, int64(size))
 			if err != nil {
 				results <- err
 				return

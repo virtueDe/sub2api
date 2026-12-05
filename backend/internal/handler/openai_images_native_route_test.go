@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	bodyutil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -76,6 +77,11 @@ func newNativeImageRoute(t *testing.T, delay time.Duration, status int) (*httpte
 		}
 	}))
 	t.Cleanup(upstream.Close)
+	return nativeImageGateway(t, upstream, nil), &calls
+}
+
+func nativeImageGateway(t testing.TB, upstream *httptest.Server, budget *bodyutil.BodyMemoryBudget) *httptest.Server {
+	t.Helper()
 	target, err := url.Parse(upstream.URL)
 	require.NoError(t, err)
 	cfg := &config.Config{RunMode: config.RunModeSimple}
@@ -88,16 +94,18 @@ func newNativeImageRoute(t *testing.T, delay time.Duration, status int) (*httpte
 	t.Cleanup(billing.Stop)
 	handler := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
 	router := gin.New()
+	router.Use(middleware.RequestBodyLimit(128<<20, budget))
 	router.Use(func(c *gin.Context) {
 		groupID := int64(1)
 		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, GroupID: &groupID, Group: &service.Group{ID: 1, AllowImageGeneration: true}, User: &service.User{ID: 1}})
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
 	})
+	router.Use(middleware.ImageRequestMemory(), middleware.GroupModelAllowlist(), middleware.RejectConflictingRequestFields())
 	router.POST("/v1/images/generations", handler.Images)
 	router.POST("/v1/images/edits", handler.Images)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	return server, &calls
+	return server
 }
 
 func nativeImageRequest(t *testing.T, endpoint string, native bool) *http.Request {

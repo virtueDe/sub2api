@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 )
 
 func newOpenAIImagesTestContext(t *testing.T, body []byte) (*gin.Context, *httptest.ResponseRecorder) {
@@ -60,6 +64,82 @@ func openAIImagesJSONResponse() *http.Response {
 		Body: io.NopCloser(strings.NewReader(
 			`{"created":1710000000,"data":[{"b64_json":"aGVsbG8="}],"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}`,
 		)),
+	}
+}
+
+type waitingImageUpstream struct {
+	HTTPUpstream
+	received chan []byte
+	resume   chan struct{}
+}
+
+func (u *waitingImageUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	u.received <- body
+	<-u.resume
+	return openAIImagesJSONResponse(), nil
+}
+
+func TestMultipartEditAdmitsNextUploadWhileUpstreamIsGenerating(t *testing.T) {
+	var payload bytes.Buffer
+	form := multipart.NewWriter(&payload)
+	require.NoError(t, form.WriteField("model", "gpt-image-2"))
+	require.NoError(t, form.WriteField("prompt", "replace background"))
+	part, err := form.CreateFormFile("image", "source.png")
+	require.NoError(t, err)
+	_, err = part.Write(bytes.Repeat([]byte{0x23}, 1<<20))
+	require.NoError(t, err)
+	require.NoError(t, form.Close())
+
+	// Each admission needs just over 18 MiB. Two peak envelopes cannot fit.
+	budget := httputil.NewBodyMemoryBudget(32 << 20)
+	upstream := &waitingImageUpstream{received: make(chan []byte, 2), resume: make(chan struct{})}
+	svc := newOpenAIImagesTestService(upstream)
+	var attempts sync.WaitGroup
+	results := make(chan error, 2)
+	defer func() {
+		close(upstream.resume)
+		attempts.Wait()
+		close(results)
+		for err := range results {
+			require.NoError(t, err)
+		}
+	}()
+	for range 2 {
+		base, closeBase := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+		defer closeBase()
+		waitCtx, cancel := context.WithTimeout(base, 2*time.Second)
+		ctx, release, err := httputil.AdmitImageRequestMemory(waitCtx, 42, int64(payload.Len()))
+		cancel()
+		require.NoError(t, err)
+		ctx = httputil.RequestBodyMemoryContext(base, ctx)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/images/edits", bytes.NewReader(payload.Bytes()))
+		c.Request.Header.Set("Content-Type", form.FormDataContentType())
+		attempts.Go(func() {
+			defer release()
+			body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+			if err == nil {
+				var parsed *OpenAIImagesRequest
+				parsed, err = svc.ParseOpenAIImagesRequest(c, body)
+				if err == nil {
+					_, err = svc.ForwardImages(ctx, c, newOpenAIImagesAPIKeyAccount(), body, parsed, "")
+				}
+			}
+			results <- err
+		})
+		select {
+		case got := <-upstream.received:
+			require.Equal(t, payload.Bytes(), got)
+		case err := <-results:
+			t.Fatalf("request ended before the upstream wait: %v", err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("upload did not reach upstream")
+		}
 	}
 }
 
