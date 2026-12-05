@@ -275,22 +275,26 @@ func (h *OpenAIGatewayHandler) VideoTaskContent(admin bool) gin.HandlerFunc {
 		if task == nil {
 			return
 		}
-		if task.Status != service.VideoTaskSucceeded || task.Detail == nil || task.TaskKey == "" || h.videoTaskPoller == nil {
-			response.NotFound(c, "Video content is unavailable")
-			return
-		}
-		endpoint, err := service.VideoTaskStatusEndpoint(task.Platform, task.TaskKey)
-		if err != nil {
+		endpoint, downloadable := task.DownloadEndpoint(task.Detail != nil)
+		if !downloadable || h.videoTaskPoller == nil {
 			response.NotFound(c, "Video content is unavailable")
 			return
 		}
 		ctx := c.Request.Context()
+		c.Header("Cache-Control", "private, no-store")
+		if c.Query("inline") == "1" {
+			if served, err := h.gatewayService.ForwardStoredVideoTaskContent(c, task); served {
+				if err != nil && !c.Writer.Written() {
+					response.Error(c, http.StatusBadGateway, "Video content is unavailable")
+				}
+				return
+			}
+		}
 		account, err := h.videoTaskPoller.accounts.GetByID(ctx, task.AccountID)
 		if err != nil {
 			response.NotFound(c, "Video content is unavailable")
 			return
 		}
-		c.Header("Cache-Control", "private, no-store")
 		ctx, release := httputil.WithRequestBodyMemoryScope(ctx)
 		defer release()
 		if endpoint == service.GrokMediaEndpointVideoStatus {

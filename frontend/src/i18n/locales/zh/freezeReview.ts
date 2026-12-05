@@ -29,5 +29,15 @@ export default {
   releaseReason: '返还原因',
   releaseSuccess: '冻结金额已返还',
   releaseConflict: '该记录的状态已变化或出现结算证据，请刷新后核对。',
-  releaseError: '返还未确认，请刷新记录查看最新状态。'
+  releaseError: '返还未确认，请刷新记录查看最新状态。',
+  batchReview: '批量核对',
+  selectPage: '选择当前页可返还的记录，最多 {max} 条',
+  selectRecord: '选择结算记录 {id}',
+  batchSelection: '已选 {count} 条，每批最多 {max} 条',
+  batchReleaseTitle: '确认批量返还冻结金额',
+  confirmBatchRelease: '请确认已核对这 {count} 条记录的上游结果，并全额返还各条记录的冻结金额。',
+  releaseSelected: '返还所选记录',
+  batchResult: '已返还 {released} 条，未确认返还 {failed} 条。',
+  batchIssueDetails: '查看未确认返还的记录',
+  batchReleaseError: '批量返还结果未确认，请刷新记录查看最新状态。'
 }

@@ -6,6 +6,10 @@
           <span class="input-label">{{ t('videoTasks.taskId') }}</span>
           <input v-model.trim="taskId" class="input" type="search" autocomplete="off" />
         </label>
+        <label v-if="props.admin" class="min-w-40 flex-1">
+          <span class="input-label">{{ t('videoTasks.userEmail') }}</span>
+          <input v-model.trim="userEmail" class="input" type="search" autocomplete="off" />
+        </label>
         <label class="min-w-36 flex-1">
           <span class="input-label">{{ t('videoTasks.model') }}</span>
           <Select v-model="model" :aria-label="t('videoTasks.model')" :options="modelOptions" searchable />
@@ -29,10 +33,34 @@
       </form>
 
       <div class="card">
+        <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+          <button type="button" class="btn btn-primary" :disabled="batchDownloading || !chosenDownloads.length"
+            @click="downloadBatch">{{ t('videoTasks.batchDownload') }}</button>
+          <span v-if="batchDownloading" class="text-sm text-gray-500" role="status">
+            {{ t('videoTasks.batchDownloadProgress', batchProgress) }}
+          </span>
+          <span v-else class="text-sm text-gray-500">{{ t('videoTasks.batchDownloadSelected', { count: chosenDownloads.length }) }}</span>
+        </div>
+        <div v-if="batchResult" class="px-4 pb-3 text-sm" role="status">
+          <p>{{ t('videoTasks.batchDownloadResult', { success: batchResult.success, failed: batchResult.failed.length }) }}</p>
+          <p v-if="batchResult.sizeLimit" class="text-amber-700 dark:text-amber-400">{{ t('videoTasks.batchDownloadTooLarge') }}</p>
+          <p v-if="batchResult.failed.length" class="mt-1 max-h-24 overflow-auto break-all text-amber-700 dark:text-amber-400">
+            {{ t('videoTasks.batchDownloadFailedTasks', { tasks: batchResult.failed.join(', ') }) }}
+          </p>
+        </div>
+        <p v-if="batchError" class="px-4 pb-3 text-sm text-red-600 dark:text-red-400" role="alert">{{ t('videoTasks.downloadError') }}</p>
         <div class="overflow-x-auto">
           <table class="w-full whitespace-nowrap text-left text-sm">
             <thead class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-gray-400">
               <tr>
+                <th scope="col" class="pl-4 py-3">
+                  <input type="checkbox" class="rounded border-gray-300 text-primary-600 dark:border-dark-600 dark:bg-dark-800"
+                    :aria-label="t('videoTasks.selectDownloadable')"
+                    :disabled="batchDownloading || !downloadableRows.length"
+                    :checked="downloadableRows.length > 0 && chosenDownloads.length === downloadableRows.length"
+                    :indeterminate="chosenDownloads.length > 0 && chosenDownloads.length < downloadableRows.length"
+                    @change="togglePageDownloads" />
+                </th>
                 <th scope="col" class="px-4 py-3">#</th>
                 <th v-for="column in columns" :key="column" scope="col" class="px-4 py-3 font-medium">
                   {{ t(`videoTasks.${column}`) }}
@@ -41,11 +69,16 @@
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-dark-700" :aria-busy="loading">
               <tr v-if="loadError || rows.length === 0">
-                <td :colspan="columns.length + 1" class="px-4 py-10 text-center text-gray-500" aria-live="polite">
+                <td :colspan="columns.length + 2" class="px-4 py-10 text-center text-gray-500" aria-live="polite">
                   {{ loadError ? t('videoTasks.loadError') : loading ? t('common.loading') : t('videoTasks.empty') }}
                 </td>
               </tr>
               <tr v-for="(row, index) in rows" v-else :key="row.id" class="hover:bg-gray-50 dark:hover:bg-dark-800">
+                <td class="pl-4 py-3">
+                  <input v-if="row.can_download" v-model="downloadIds" type="checkbox" :value="row.id"
+                    class="rounded border-gray-300 text-primary-600 dark:border-dark-600 dark:bg-dark-800"
+                    :aria-label="t('videoTasks.selectDownload', { task: row.task_id })" :disabled="batchDownloading" />
+                </td>
                 <td class="px-4 py-3 text-gray-500 tabular-nums">{{ (page - 1) * pageSize + index + 1 }}</td>
                 <td v-if="admin" class="px-4 py-3">
                   <span class="block max-w-36 truncate" :title="row.owner">{{ row.owner || row.user_id }}</span>
@@ -166,6 +199,7 @@ const statusColors = {
 }
 
 const taskId = ref('')
+const userEmail = ref('')
 const model = ref<string | null>(null)
 const group = ref<number | null>(null)
 const status = ref<VideoTaskStatus | null>(null)
@@ -180,9 +214,27 @@ const rows = ref<VideoTask[]>([])
 const loading = ref(false)
 const loadError = ref(false)
 const now = ref(Date.now())
+const downloadIds = ref<number[]>([])
+const batchDownloading = ref(false)
+const batchProgress = ref({ done: 0, total: 0 })
+const batchResult = ref<{ success: number; failed: string[]; sizeLimit: boolean }>()
+const batchError = ref(false)
+const maxBatchVideoBytes = 512 * 1024 * 1024
 let listRequest: AbortController | undefined
 let optionsRequest: AbortController | undefined
+let batchRequest: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
+
+const downloadableRows = computed(() => rows.value.filter(row => row.can_download))
+const chosenDownloads = computed(() => {
+  const ids = new Set(downloadIds.value)
+  return downloadableRows.value.filter(row => ids.has(row.id))
+})
+
+function togglePageDownloads(event: Event) {
+  const { checked } = event.target as HTMLInputElement
+  downloadIds.value = checked ? downloadableRows.value.map(row => row.id) : []
+}
 
 const modelOptions = computed(() => [
   { value: null, label: t('videoTasks.allModels') },
@@ -205,11 +257,16 @@ async function load(quiet = false) {
     loading.value = true
     loadError.value = false
     rows.value = []
+    downloadIds.value = []
+    batchResult.value = undefined
+    batchError.value = false
   }
   try {
     const data = await api.value.list({ ...filters.value, page: page.value, page_size: pageSize.value }, request.signal)
     if (request.signal.aborted) return
     rows.value = data.items
+    const visibleDownloadIds = new Set(downloadableRows.value.map(row => row.id))
+    downloadIds.value = downloadIds.value.filter(id => visibleDownloadIds.has(id))
     total.value = data.total
     now.value = Date.now()
     loadError.value = false
@@ -238,6 +295,7 @@ async function loadOptions() {
 function search() {
   filters.value = {
     task_id: taskId.value || undefined, model: model.value || undefined, group_id: group.value ?? undefined,
+    user_email: props.admin ? userEmail.value || undefined : undefined,
     status: status.value ?? undefined, start_date: startDate.value || undefined, end_date: endDate.value || undefined
   }
   page.value = 1
@@ -246,7 +304,7 @@ function search() {
 }
 
 function reset() {
-  taskId.value = startDate.value = endDate.value = ''
+  taskId.value = userEmail.value = startDate.value = endDate.value = ''
   model.value = group.value = status.value = null
   search()
 }
@@ -335,7 +393,92 @@ async function downloadVideo() {
   }
 }
 
+async function downloadBatch() {
+  const tasks = chosenDownloads.value
+  if (!tasks.length || batchDownloading.value) return
+
+  const downloadApi = api.value
+  const request = new AbortController()
+  batchRequest = request
+  batchDownloading.value = true
+  batchError.value = false
+  batchResult.value = undefined
+  batchProgress.value = { done: 0, total: tasks.length }
+
+  try {
+    const { BlobReader, BlobWriter, ZipWriter } = await import('@zip.js/zip.js')
+    request.signal.throwIfAborted()
+    const zip = new ZipWriter(new BlobWriter('application/zip'), { useWebWorkers: false })
+    const failed: VideoTask[] = []
+    let totalBytes = 0
+    let sizeLimit = false
+    for (const task of tasks) {
+      let video: Blob | undefined
+      try {
+        const content = await downloadForArchive(downloadApi, task.id, request.signal)
+        const mediaType = content.type.split(';', 1)[0]
+        if (content.size > 0 && (!mediaType || mediaType.startsWith('video/') || mediaType === 'application/octet-stream')) {
+          video = content
+        }
+      } catch {
+        request.signal.throwIfAborted()
+      }
+      request.signal.throwIfAborted()
+      if (!video) {
+        failed.push(task)
+      } else if (totalBytes + video.size > maxBatchVideoBytes) {
+        sizeLimit = true
+        failed.push(task)
+      } else {
+        const taskName = task.task_id.replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 100)
+        const mediaType = video.type.split(';', 1)[0]
+        const extension = mediaType === 'video/webm' ? 'webm' : mediaType === 'video/quicktime' ? 'mov' : 'mp4'
+        await zip.add(`${task.id}-${taskName}.${extension}`, new BlobReader(video), { level: 0, signal: request.signal })
+        totalBytes += video.size
+      }
+      batchProgress.value.done += 1
+    }
+    const archive = await zip.close()
+    request.signal.throwIfAborted()
+    const success = tasks.length - failed.length
+    if (success > 0) saveAs(archive, 'video-tasks.zip')
+    batchResult.value = { success, failed: failed.map(task => task.task_id), sizeLimit }
+    const failedIds = new Set(failed.map(task => task.id))
+    downloadIds.value = downloadIds.value.filter(id => failedIds.has(id))
+  } catch {
+    if (!request.signal.aborted) batchError.value = true
+  } finally {
+    if (batchRequest === request) {
+      batchRequest = undefined
+      batchDownloading.value = false
+    }
+  }
+}
+
+async function downloadForArchive(downloadApi: ReturnType<typeof videoTasksAPI>, id: number, signal: AbortSignal) {
+  try {
+    return await downloadApi.download(id, signal, true)
+  } catch (error) {
+    const failure = error as { status?: number; retry_after_seconds?: number } | null
+    if (failure?.status !== 429) throw error
+    const delay = Math.min(Math.max(failure.retry_after_seconds ?? 60, 1), 60)
+    signal.throwIfAborted()
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, delay * 1000)
+      signal.addEventListener('abort', finish, { once: true })
+    })
+    signal.throwIfAborted()
+    return downloadApi.download(id, signal, true)
+  }
+}
+
 watch(() => props.admin, () => {
+  batchRequest?.abort()
   closeDetail()
   options.value = { models: [], groups: [] }
   reset()
@@ -351,6 +494,7 @@ onUnmounted(() => {
   clearInterval(timer)
   listRequest?.abort()
   optionsRequest?.abort()
+  batchRequest?.abort()
   closeDetail()
 })
 </script>
