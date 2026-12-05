@@ -99,6 +99,8 @@ const videoTaskColumns = `v.id,v.user_id,v.owner_name,v.api_key_id,v.account_id,
 	v.subscription_id,v.model,v.platform,v.task_id,COALESCE(v.task_key,''),COALESCE(v.billing_id,''),
 	v.status,v.progress,v.submitted_at,v.finished_at,v.estimated_cost,v.actual_cost`
 
+const videoTaskDetailRetained = `v.submitted_at > now()-interval '30 days'`
+
 type videoTaskScanner interface {
 	Scan(...any) error
 }
@@ -106,10 +108,12 @@ type videoTaskScanner interface {
 func scanVideoTask(row videoTaskScanner) (*service.VideoTask, error) {
 	var result service.VideoTask
 	var detail, snapshot []byte
+	var hasRetainedDetail bool
 	err := row.Scan(&result.ID, &result.UserID, &result.Owner, &result.APIKeyID, &result.AccountID,
 		&result.GroupID, &result.GroupName, &result.SubscriptionID, &result.Model, &result.Platform,
 		&result.TaskID, &result.TaskKey, &result.BillingID, &result.Status, &result.Progress,
-		&result.SubmittedAt, &result.FinishedAt, &result.EstimatedCost, &result.ActualCost, &detail, &snapshot, &result.PollLeaseUntil)
+		&result.SubmittedAt, &result.FinishedAt, &result.EstimatedCost, &result.ActualCost, &detail, &snapshot,
+		&result.PollLeaseUntil, &hasRetainedDetail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -126,18 +130,19 @@ func scanVideoTask(row videoTaskScanner) (*service.VideoTask, error) {
 			return nil, err
 		}
 	}
+	_, result.CanDownload = result.DownloadEndpoint(hasRetainedDetail || result.Detail != nil)
 	return &result, nil
 }
 
 func (r *videoTaskRepository) Find(ctx context.Context, id int64, userID *int64) (*service.VideoTask, error) {
 	return scanVideoTask(r.db.QueryRowContext(ctx, `SELECT `+videoTaskColumns+
-		`,CASE WHEN submitted_at > now()-interval '30 days' THEN detail END,NULL::jsonb,NULL::timestamptz
+		`,CASE WHEN `+videoTaskDetailRetained+` THEN detail END,NULL::jsonb,NULL::timestamptz,false
 		FROM video_tasks v WHERE id=$1 AND ($2::bigint IS NULL OR v.user_id=$2)`, id, userID))
 }
 
 func (r *videoTaskRepository) FindByKey(ctx context.Context, userID, keyID int64, key string) (*service.VideoTask, error) {
 	return scanVideoTask(r.db.QueryRowContext(ctx, `SELECT `+videoTaskColumns+
-		`,NULL::jsonb,billing_snapshot,NULL::timestamptz FROM video_tasks v WHERE user_id=$1 AND api_key_id=$2 AND task_key=$3`,
+		`,NULL::jsonb,billing_snapshot,NULL::timestamptz,false FROM video_tasks v WHERE user_id=$1 AND api_key_id=$2 AND task_key=$3`,
 		userID, keyID, key))
 }
 
@@ -150,6 +155,10 @@ func (r *videoTaskRepository) List(ctx context.Context, filter service.VideoTask
 	}
 	if filter.UserID != nil {
 		add("user_id", "=", *filter.UserID)
+	}
+	if filter.UserEmail != "" {
+		args = append(args, "%"+escapeLikePattern(filter.UserEmail)+"%")
+		where = append(where, fmt.Sprintf(`EXISTS (SELECT 1 FROM users u WHERE u.id=v.user_id AND u.email ILIKE $%d)`, len(args)))
 	}
 	if filter.GroupID != nil {
 		add("group_id", "=", *filter.GroupID)
@@ -174,13 +183,15 @@ func (r *videoTaskRepository) List(ctx context.Context, filter service.VideoTask
 		condition = " WHERE " + strings.Join(where, " AND ")
 	}
 	var total int64
-	if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM video_tasks`+condition, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM video_tasks v`+condition, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	pagination := fmt.Sprintf(" ORDER BY submitted_at DESC,id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, filter.Limit, filter.Offset)
 	rows, err := r.db.QueryContext(ctx, `SELECT `+videoTaskColumns+
-		`,NULL::jsonb,NULL::jsonb,NULL::timestamptz FROM video_tasks v`+condition+pagination, args...)
+		`,NULL::jsonb,NULL::jsonb,NULL::timestamptz,
+		CASE WHEN `+videoTaskDetailRetained+` AND v.detail <> 'null'::jsonb THEN true ELSE false END
+		FROM video_tasks v`+condition+pagination, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -235,7 +246,7 @@ func (r *videoTaskRepository) ClaimPoll(ctx context.Context) (*service.VideoTask
 		SELECT id FROM video_tasks WHERE next_poll_at<=now()
 		ORDER BY next_poll_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
 		UPDATE video_tasks v SET next_poll_at=now()+interval '2 minutes' FROM due WHERE v.id=due.id
-		RETURNING `+videoTaskColumns+`,NULL::jsonb,v.billing_snapshot,v.next_poll_at`))
+		RETURNING `+videoTaskColumns+`,NULL::jsonb,v.billing_snapshot,v.next_poll_at,false`))
 }
 
 func (r *videoTaskRepository) EndPoll(ctx context.Context, task *service.VideoTask, finished bool, cost *float64, retryAfter time.Duration) error {

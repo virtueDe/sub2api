@@ -119,3 +119,28 @@ func (h *FreezeReviewHandler) Release(c *gin.Context) {
 	}
 	response.Success(c, nil)
 }
+
+func (h *FreezeReviewHandler) BatchRelease(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "Authentication required")
+		return
+	}
+	var input struct {
+		IDs    []int64 `json:"ids"`
+		Reason string  `json:"reason"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "A valid list of IDs and release reason are required")
+		return
+	}
+	middleware.SetAuditAction(c, "admin.freeze_review.batch_release")
+	middleware.SetAuditExtra(c, map[string]any{"requested_count": len(input.IDs)})
+	results, err := h.service.BatchRelease(c.Request.Context(), input.IDs, subject.UserID, input.Reason)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, results)
+}

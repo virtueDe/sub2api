@@ -468,20 +468,30 @@ func (s *Storage) CacheNamespace() string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (s *Storage) ValidateCachedURL(_ context.Context, imageURL string) bool {
-	u, err := url.Parse(imageURL)
+// OpenSignedContent reads a result from this store, using the same URL
+// signature and expiry checks as the public download handler.
+func (s *Storage) OpenSignedContent(rawURL string) (*os.File, string, error) {
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return false
+		return nil, "", err
 	}
 	base, err := url.Parse(s.policy.BaseURL)
-	if err != nil || u.Scheme != base.Scheme || u.Host != base.Host {
-		return false
+	if err != nil || u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil {
+		return nil, "", fs.ErrNotExist
 	}
 	key, ok := strings.CutPrefix(u.Path, DownloadPath)
-	if !ok || s.CacheTTL(imageURL, time.Minute) < time.Minute {
+	if !ok {
+		return nil, "", fs.ErrNotExist
+	}
+	f, metadata, err := s.store.openImage(key, u.Query())
+	return f, metadata.ContentType, err
+}
+
+func (s *Storage) ValidateCachedURL(_ context.Context, imageURL string) bool {
+	if s.CacheTTL(imageURL, time.Minute) < time.Minute {
 		return false
 	}
-	f, _, err := s.store.openImage(key, u.Query())
+	f, _, err := s.OpenSignedContent(imageURL)
 	if err != nil {
 		return false
 	}

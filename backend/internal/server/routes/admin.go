@@ -98,6 +98,7 @@ func RegisterAdminRoutes(
 		freezeReview := admin.Group("/freeze-review", h.Admin.FreezeReview.RequireAdmin, panelRateLimiter.Heavy())
 		freezeReview.GET("", h.Admin.FreezeReview.List)
 		freezeReview.GET("/groups", h.Admin.FreezeReview.Groups)
+		freezeReview.POST("/batch-release", h.Admin.FreezeReview.BatchRelease)
 		freezeReview.POST("/:id/release", h.Admin.FreezeReview.Release)
 		videoTasks := admin.Group("/video-tasks", panelRateLimiter.Heavy())
 		videoTasks.GET("", h.OpenAIGateway.VideoTaskList(true))

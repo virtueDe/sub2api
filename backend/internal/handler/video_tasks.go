@@ -113,6 +113,9 @@ func (h *OpenAIGatewayHandler) VideoTaskList(admin bool) gin.HandlerFunc {
 			TaskID: strings.TrimSpace(c.Query("task_id")), Model: strings.TrimSpace(c.Query("model")),
 			Status: c.Query("status"),
 		}
+		if admin {
+			filter.UserEmail = strings.TrimSpace(c.Query("user_email"))
+		}
 		switch filter.Status {
 		case "", service.VideoTaskInProgress, service.VideoTaskSucceeded, service.VideoTaskFailed:
 		default:
@@ -175,10 +178,6 @@ func (h *OpenAIGatewayHandler) VideoTaskDetail(admin bool) gin.HandlerFunc {
 		task := h.loadPanelVideoTask(c, admin)
 		if task == nil {
 			return
-		}
-		if task.Detail != nil && task.Status == service.VideoTaskSucceeded && task.TaskKey != "" {
-			endpoint, err := service.VideoTaskStatusEndpoint(task.Platform, task.TaskKey)
-			task.CanDownload = err == nil && (endpoint.VideoProvider() == service.PlatformSora || endpoint.IsVideoAPIPassthrough() || endpoint == service.GrokMediaEndpointVideoStatus)
 		}
 		c.Header("Cache-Control", "no-store")
 		response.Success(c, task)

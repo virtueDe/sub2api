@@ -2,6 +2,12 @@ import { apiClient } from '../client'
 import type { PaginatedResponse } from '@/types'
 
 export type FreezeReviewStatus = 'pending' | 'releasing' | 'released'
+export const MAX_FREEZE_REVIEW_BATCH_SIZE = 100
+
+export interface FreezeReviewReleaseResult {
+  id: number
+  status: 'released' | 'conflict' | 'unconfirmed'
+}
 
 export interface FreezeReviewRecord {
   id: number
@@ -45,5 +51,9 @@ export const freezeReviewAPI = {
   },
   async release(id: number, reason: string) {
     await apiClient.post(`${path}/${id}/release`, { reason })
+  },
+  async batchRelease(ids: number[], reason: string) {
+    const { data } = await apiClient.post<FreezeReviewReleaseResult[]>(`${path}/batch-release`, { ids, reason }, { timeout: 60_000 })
+    return data
   }
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,17 +12,21 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 const (
-	FreezeReviewPending   = "pending"
-	FreezeReviewReleasing = "releasing"
-	FreezeReviewReleased  = "released"
+	FreezeReviewPending      = "pending"
+	FreezeReviewReleasing    = "releasing"
+	FreezeReviewReleased     = "released"
+	maxFreezeReviewBatchSize = 100
 )
 
 var (
-	ErrFreezeReviewNotFound = pkgerrors.NotFound("FREEZE_REVIEW_NOT_FOUND", "Freeze review record not found")
-	ErrFreezeReviewLocked   = pkgerrors.Conflict("FREEZE_REVIEW_LOCKED", "The reservation can no longer be released manually")
+	ErrFreezeReviewNotFound       = pkgerrors.NotFound("FREEZE_REVIEW_NOT_FOUND", "Freeze review record not found")
+	ErrFreezeReviewLocked         = pkgerrors.Conflict("FREEZE_REVIEW_LOCKED", "The reservation can no longer be released manually")
+	errFreezeReviewInvalidRelease = pkgerrors.BadRequest("FREEZE_REVIEW_INVALID_RELEASE", "A release reason of 1 to 500 characters is required")
+	errFreezeReviewInvalidBatch   = pkgerrors.BadRequest("FREEZE_REVIEW_INVALID_BATCH", "Select 1 to 100 distinct freeze review records")
 )
 
 type FreezeReviewFilter struct {
@@ -56,6 +61,11 @@ type FreezeReviewRecord struct {
 type FreezeReviewGroup struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+}
+
+type FreezeReviewReleaseResult struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
 }
 
 type FreezeReviewRepository interface {
@@ -103,9 +113,52 @@ func (s *FreezeReviewService) Groups(ctx context.Context) ([]FreezeReviewGroup, 
 
 func (s *FreezeReviewService) Release(ctx context.Context, id, actor int64, reason string) error {
 	reason = strings.TrimSpace(reason)
-	if actor <= 0 || id <= 0 || reason == "" || utf8.RuneCountInString(reason) > 500 || strings.ContainsRune(reason, 0) {
-		return pkgerrors.BadRequest("FREEZE_REVIEW_INVALID_RELEASE", "A release reason of 1 to 500 characters is required")
+	if actor <= 0 || id <= 0 || !validFreezeReviewReleaseReason(reason) {
+		return errFreezeReviewInvalidRelease
 	}
+	return s.release(ctx, id, actor, reason)
+}
+
+func (s *FreezeReviewService) BatchRelease(ctx context.Context, ids []int64, actor int64, reason string) ([]FreezeReviewReleaseResult, error) {
+	reason = strings.TrimSpace(reason)
+	if actor <= 0 || !validFreezeReviewReleaseReason(reason) {
+		return nil, errFreezeReviewInvalidRelease
+	}
+	if len(ids) == 0 || len(ids) > maxFreezeReviewBatchSize {
+		return nil, errFreezeReviewInvalidBatch
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, duplicate := seen[id]; id <= 0 || duplicate {
+			return nil, errFreezeReviewInvalidBatch
+		}
+		seen[id] = struct{}{}
+	}
+
+	results := make([]FreezeReviewReleaseResult, 0, len(ids))
+	for _, id := range ids {
+		result := FreezeReviewReleaseResult{ID: id, Status: "unconfirmed"}
+		if ctx.Err() == nil {
+			err := s.release(ctx, id, actor, reason)
+			switch {
+			case err == nil:
+				result.Status = FreezeReviewReleased
+			case errors.Is(err, ErrFreezeReviewLocked), errors.Is(err, ErrFreezeReviewNotFound):
+				result.Status = "conflict"
+			default:
+				slog.ErrorContext(ctx, "freeze review batch release could not be confirmed", "freeze_review_id", id, "error", logredact.RedactText(err.Error()))
+			}
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+func validFreezeReviewReleaseReason(reason string) bool {
+	return reason != "" && utf8.RuneCountInString(reason) <= 500 && !strings.ContainsRune(reason, 0)
+}
+
+func (s *FreezeReviewService) release(ctx context.Context, id, actor int64, reason string) error {
 	ref, err := s.repo.FindFreezeReviewRef(ctx, id)
 	if err != nil {
 		return err

@@ -74,15 +74,16 @@ type VideoTask struct {
 }
 
 type VideoTaskFilter struct {
-	UserID  *int64
-	GroupID *int64
-	Model   string
-	TaskID  string
-	Status  string
-	From    *time.Time
-	To      *time.Time
-	Limit   int
-	Offset  int
+	UserID    *int64
+	UserEmail string
+	GroupID   *int64
+	Model     string
+	TaskID    string
+	Status    string
+	From      *time.Time
+	To        *time.Time
+	Limit     int
+	Offset    int
 }
 
 type VideoTaskGroup struct {
@@ -115,6 +116,14 @@ func VideoTaskStatusEndpoint(platform, key string) (GrokMediaEndpoint, error) {
 	}
 	endpoint, _, err := ParsePublicVideoTaskID(PublicVideoTaskID(key))
 	return endpoint, err
+}
+
+func (t *VideoTask) DownloadEndpoint(hasRetainedDetail bool) (GrokMediaEndpoint, bool) {
+	if t.Status != VideoTaskSucceeded || !hasRetainedDetail || t.TaskKey == "" {
+		return "", false
+	}
+	endpoint, err := VideoTaskStatusEndpoint(t.Platform, t.TaskKey)
+	return endpoint, err == nil
 }
 
 func DisplayVideoTaskID(platform, key string, unified bool) string {

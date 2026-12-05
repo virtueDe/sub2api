@@ -29,5 +29,15 @@ export default {
   releaseReason: 'Release reason',
   releaseSuccess: 'Frozen amount released',
   releaseConflict: 'The record changed or settlement evidence was found. Refresh and review the record.',
-  releaseError: 'Release could not be confirmed. Refresh to check the latest status.'
+  releaseError: 'Release could not be confirmed. Refresh to check the latest status.',
+  batchReview: 'Batch review',
+  selectPage: 'Select up to {max} releasable records on this page',
+  selectRecord: 'Select settlement {id}',
+  batchSelection: '{count} selected, up to {max} per batch',
+  batchReleaseTitle: 'Confirm batch release',
+  confirmBatchRelease: 'Confirm the upstream outcomes for all {count} selected records and release each frozen amount in full.',
+  releaseSelected: 'Release selected records',
+  batchResult: 'Released: {released}. Release unconfirmed: {failed}.',
+  batchIssueDetails: 'View records with unconfirmed releases',
+  batchReleaseError: 'Batch release results could not be confirmed. Refresh to check the latest statuses.'
 }

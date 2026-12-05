@@ -35,12 +35,14 @@ func TestFreezeReviewRequiresFullAdminAccess(t *testing.T) {
 					c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{}))
 				}
 			})
-			router.POST("/freeze-review/:id/release", handler.RequireAdmin, func(c *gin.Context) {
-				c.Status(http.StatusNoContent)
-			})
-			recorder := httptest.NewRecorder()
-			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/freeze-review/1/release", nil))
-			require.Equal(t, test.status, recorder.Code)
+			noContent := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+			router.POST("/freeze-review/:id/release", handler.RequireAdmin, noContent)
+			router.POST("/freeze-review/batch-release", handler.RequireAdmin, noContent)
+			for _, path := range []string{"/freeze-review/1/release", "/freeze-review/batch-release"} {
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, nil))
+				require.Equal(t, test.status, recorder.Code)
+			}
 		})
 	}
 }

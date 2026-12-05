@@ -104,12 +104,35 @@ func TestVideoTaskStatusEndpoints(t *testing.T) {
 		t.Run(tt.key, func(t *testing.T) {
 			endpoint, err := VideoTaskStatusEndpoint(tt.platform, tt.key)
 			require.NoError(t, err)
+			task := VideoTask{Platform: tt.platform, TaskKey: tt.key, Status: VideoTaskSucceeded}
+			downloadEndpoint, downloadable := task.DownloadEndpoint(true)
+			require.True(t, downloadable)
+			require.Equal(t, endpoint, downloadEndpoint)
 			observation := ParseVideoTaskObservation(endpoint, []byte(tt.payload), time.Now())
 			require.Equal(t, VideoTaskSucceeded, observation.Status)
 			require.NotNil(t, observation.FinishedAt)
 			if tt.platform != PlatformSora {
 				require.Len(t, observation.ResultURLs, 1)
 			}
+		})
+	}
+}
+
+func TestVideoTaskDownloadEndpointRejectsUnavailableContent(t *testing.T) {
+	for _, tt := range []struct {
+		name, status, key string
+		retained          bool
+	}{
+		{"expired details", VideoTaskSucceeded, "sora:task-id", false},
+		{"still generating", VideoTaskInProgress, "sora:task-id", true},
+		{"failed", VideoTaskFailed, "sora:task-id", true},
+		{"missing key", VideoTaskSucceeded, "", true},
+		{"invalid key", VideoTaskSucceeded, "sora:", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			task := VideoTask{Platform: PlatformSora, TaskKey: tt.key, Status: tt.status}
+			_, downloadable := task.DownloadEndpoint(tt.retained)
+			require.False(t, downloadable)
 		})
 	}
 }

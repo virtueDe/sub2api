@@ -3,15 +3,69 @@ package service
 import (
 	"context"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
+
+// ForwardStoredVideoTaskContent serves a recorded storage result through the panel
+// so its bytes can be added to a ZIP even when the storage origin has no CORS policy.
+func (s *OpenAIGatewayService) ForwardStoredVideoTaskContent(c *gin.Context, task *VideoTask) (bool, error) {
+	if !task.Detail.StoredResult || len(task.Detail.Results) == 0 {
+		return false, nil
+	}
+	rawURL := task.Detail.Results[0]
+	if uploader := s.mediaResultUploader(); uploader != nil {
+		// A local store can be served directly, including installations with
+		// a private hostname. The storage implementation validates the URL.
+		if storage, ok := uploader.storage.(interface {
+			OpenSignedContent(string) (*os.File, string, error)
+		}); ok {
+			file, contentType, err := storage.OpenSignedContent(rawURL)
+			if err == nil {
+				defer func() { _ = file.Close() }()
+				if !validPanelVideoContentType(contentType) {
+					return false, nil
+				}
+				c.Header("Content-Type", contentType)
+				c.Header("X-Content-Type-Options", "nosniff")
+				c.Header("Content-Disposition", "attachment")
+				http.ServeContent(c.Writer, c.Request, "", time.Time{}, file)
+				return true, nil
+			}
+		}
+	}
+	if err := validateMediaDownloadURL(rawURL); err != nil {
+		return false, nil
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		return false, nil
+	}
+	resp, err := defaultImageDownloadHTTPClient().Do(req)
+	if err != nil {
+		return false, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK || !validPanelVideoContentType(resp.Header.Get("Content-Type")) {
+		return false, nil
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	resp.Header.Set("Content-Disposition", "attachment")
+	return true, writeGrokMediaContentResponse(c, resp)
+}
+
+func validPanelVideoContentType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && (strings.HasPrefix(mediaType, "video/") || mediaType == "application/octet-stream")
+}
 
 // Called only after the handler has selected the task's bound account. Status is
 // fetched first so downloading without a prior poll still settles completed work.
