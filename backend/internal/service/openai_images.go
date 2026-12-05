@@ -141,6 +141,8 @@ type OpenAIImagesRequest struct {
 	MarkupUpload        *OpenAIImagesUpload
 	Body                []byte
 	bodyHash            string
+	// Decoded bytes of all file parts; their content already belongs to Body.
+	multipartFileBytes int64
 
 	upstreamResponsePassthrough bool
 	forceURLResponse            bool
@@ -556,6 +558,7 @@ func parseOpenAIImagesMultipartRequestMode(body []byte, contentType string, req 
 		}
 
 		if fileName != "" {
+			req.multipartFileBytes += size
 			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 			if (name == "mask" || name == "markup") && size > 0 {
 				width, height := parseOpenAIImageDimensions(part.Header)
@@ -1098,6 +1101,19 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		proxyURL = account.Proxy.URL()
 	}
 	prepareTiming.End(nil, zap.Int64("request_bytes", upstreamReq.ContentLength))
+	if parsed.IsEdits() && parsed.Multipart && len(parsed.Uploads) > 0 {
+		// File parts refer back to the ingress body, which has its own charge.
+		// Keep room for parsed form fields/headers and the encoded upload. The
+		// encoder's temporary copies no longer exist during the upstream wait.
+		// Size is decoded, so transfer encoding can only make this deduction
+		// smaller. Boundaries, file names and all scalar field bytes remain
+		// in the estimate.
+		retained := 2*(int64(len(parsed.Body))-parsed.multipartFileBytes) + (64 << 10)
+		if len(forwardBody) > 0 && (len(parsed.Body) == 0 || &forwardBody[0] != &parsed.Body[0]) {
+			retained += int64(cap(forwardBody))
+		}
+		httputil.FinishImagePreparation(ctx, retained)
+	}
 	upstreamStart := time.Now()
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())

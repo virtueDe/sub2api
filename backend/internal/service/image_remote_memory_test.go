@@ -20,7 +20,7 @@ func TestImageURLInputConversionAccountsDownloadedBytes(t *testing.T) {
 			base, closeBase := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
 			defer closeBase()
 			body := []byte(`{"model":"gpt-image-2","prompt":"keep","images":[{"image_url":"https://cdn.example.com/input.png"}]}`)
-			ctx, release, err := httputil.AdmitImageRequestMemory(base, 1, int64(len(body)), false)
+			ctx, release, err := httputil.AdmitImageRequestMemory(base, 1, int64(len(body)))
 			require.NoError(t, err)
 			data := append(append([]byte(nil), b64BackfillPNGBytes...), bytes.Repeat([]byte{1}, 5<<20)...)
 			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: &httpUpstreamRecorder{resp: b64BackfillImageResponse(200, "image/png", data)}}

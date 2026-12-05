@@ -20,7 +20,6 @@ type BodyMemoryBudget struct {
 	// Image admissions prepay a private working budget before reading. Its
 	// owners include detached tasks/scopes; the global lease ends with the last.
 	owners            int
-	onLastOwner       func()
 	parentImageBudget *BodyMemoryBudget
 	images            *imageMemoryQueue
 }
@@ -73,7 +72,7 @@ func WithRequestBodyMemoryScope(ctx context.Context) (context.Context, func()) {
 	closed := parent.closed
 	if !closed {
 		parent.budget.mu.Lock()
-		if parent.budget.onLastOwner != nil {
+		if parent.budget.parentImageBudget != nil {
 			parent.budget.owners++
 		}
 		parent.budget.mu.Unlock()
@@ -136,20 +135,17 @@ func (r *bodyMemoryReservation) release() {
 	r.closed = true
 	r.budget.mu.Lock()
 	r.budget.used -= r.bytes
-	var finalize func()
-	if r.budget.onLastOwner != nil {
+	if r.budget.parentImageBudget != nil {
 		r.budget.owners--
 		if r.budget.owners == 0 {
-			finalize = r.budget.onLastOwner
+			r.budget.parentImageBudget.releaseImageMemory(r.budget.limit)
+			r.budget.limit = 0
 		}
 	}
 	r.budget.scheduleImagesLocked()
 	r.budget.mu.Unlock()
 	r.bytes = 0
 	r.mu.Unlock()
-	if finalize != nil {
-		finalize()
-	}
 }
 
 // ReserveRequestBodyMemory reserves n bytes before allocating another buffered

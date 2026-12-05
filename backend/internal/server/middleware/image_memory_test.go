@@ -1,10 +1,9 @@
 package middleware
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
-	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
-	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 type observedImageReader struct {
@@ -26,7 +29,7 @@ func TestImageMemoryMiddlewareWaitsBeforeReadAndCancels(t *testing.T) {
 	b := pkghttputil.NewBodyMemoryBudget(32 << 20)
 	base, closeBase := pkghttputil.WithRequestBodyMemoryBudget(context.Background(), b)
 	defer closeBase()
-	_, release, err := pkghttputil.AdmitImageRequestMemory(base, 1, -1, false)
+	_, release, err := pkghttputil.AdmitImageRequestMemory(base, 1, -1)
 	require.NoError(t, err)
 	defer release()
 	r := gin.New()
@@ -73,4 +76,49 @@ func TestImageMemoryAdmissionDeadlineDoesNotCancelRequest(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/images/generations", strings.NewReader(`{"prompt":"hello"}`)))
 	require.Equal(t, 200, w.Code)
 	require.JSONEq(t, `{"prompt":"hello"}`, w.Body.String())
+}
+
+func TestMultipartEditWithUnknownDecodedLengthCanShareBudget(t *testing.T) {
+	// Hold part of the pool until all uploads finish. An admission that asks
+	// for the entire image pool would time out before even reading the body.
+	b := pkghttputil.NewBodyMemoryBudget(32 << 20)
+	base, closeBase := pkghttputil.WithRequestBodyMemoryBudget(t.Context(), b)
+	defer closeBase()
+	_, release, err := pkghttputil.AdmitImageRequestMemory(base, 1, 1<<20)
+	require.NoError(t, err)
+	defer release()
+
+	payload := "--test\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\n" +
+		strings.Repeat("x", 3<<20) + "\r\n--test--\r\n"
+	r := gin.New()
+	r.Use(RequestBodyLimit(8<<20, b), func(c *gin.Context) {
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 1})
+	}, ImageRequestMemory())
+	r.POST("/v1/images/edits/async", func(c *gin.Context) {
+		got, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
+		require.NoError(t, err)
+		require.Equal(t, payload, string(got))
+		c.Status(http.StatusNoContent)
+	})
+
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, err = io.WriteString(zw, payload)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	for _, encoding := range []string{"", "gzip"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/images/edits/async", strings.NewReader(payload))
+		req.ContentLength = -1
+		if encoding == "gzip" {
+			req.Body = io.NopCloser(bytes.NewReader(compressed.Bytes()))
+			req.ContentLength = int64(compressed.Len())
+			req.Header.Set("Content-Encoding", encoding)
+		}
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		cancel()
+		require.Equal(t, http.StatusNoContent, w.Code)
+	}
 }

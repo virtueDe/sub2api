@@ -3,14 +3,18 @@ package httputil
 import (
 	"context"
 	"fmt"
-	"sync"
 )
 
 const (
-	imageMemoryExpansion      = int64(16)
-	imageMemoryFixed          = int64(2 << 20)
-	imageMemoryMaxWaiting     = 256
-	imageMemoryMaxUserWaiting = 128
+	imageMemoryExpansion  = int64(16)
+	imageMemoryFixed      = int64(2 << 20)
+	imageMemoryMaxWaiting = 256
+	// A 200-image submission can all be waiting before a slow upload frees
+	// space. Keep a separate user ceiling and the existing round-robin order.
+	imageMemoryMaxUserWaiting = 200
+	// ImageMultipartUnknownLength marks a form upload whose decoded length
+	// cannot be inferred from HTTP (chunked or compressed).
+	ImageMultipartUnknownLength int64 = -2
 )
 
 type imageMemoryWaiter struct {
@@ -32,9 +36,9 @@ func (b *BodyMemoryBudget) imageLimit() int64 {
 
 // AdmitImageRequestMemory waits before the first body read. The envelope covers
 // ingress, retained parsed fields, audit JSON/data URLs and a conversion attempt.
-// Unknown or encoded lengths take the largest envelope; actual reads still use
-// MaxBytesReader and the byte budget, never Content-Length as an EOF boundary.
-func AdmitImageRequestMemory(ctx context.Context, userID, contentLength int64, encoded bool) (context.Context, func(), error) {
+// Unknown form uploads get a bounded working allowance. Other unknown sizes
+// request the full budget. Actual reads always charge their allocations.
+func AdmitImageRequestMemory(ctx context.Context, userID, sizeHint int64) (context.Context, func(), error) {
 	parent, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
 	if parent == nil {
 		return ctx, func() {}, nil
@@ -42,55 +46,44 @@ func AdmitImageRequestMemory(ctx context.Context, userID, contentLength int64, e
 	parent.mu.Lock()
 	b, closed, alreadyRead := parent.budget, parent.closed, parent.bytes != 0
 	parent.mu.Unlock()
-	if b.onLastOwner != nil {
+	if b.parentImageBudget != nil {
 		return ctx, func() {}, nil
 	} // Detached execution owns its admission.
 	if closed || alreadyRead {
 		return ctx, nil, ErrRequestBodyMemoryBudget
 	}
 	amount := b.imageLimit()
-	if contentLength >= 0 && !encoded {
-		if contentLength > amount {
+	if sizeHint == ImageMultipartUnknownLength {
+		// Start with room to prepare a multi-MiB image so simultaneous readers
+		// do not all need to grow while holding their ingress buffers. Scale
+		// down with the instance, leaving room for other in-flight uploads.
+		amount = min(amount, max(imageMemoryFixed, min(amount/16, 128<<20)))
+	} else if sizeHint >= 0 {
+		if sizeHint > amount {
 			return ctx, nil, ErrRequestBodyMemoryBudget
 		}
-		if contentLength <= (amount-imageMemoryFixed)/imageMemoryExpansion {
-			amount = contentLength*imageMemoryExpansion + imageMemoryFixed
+		if amount >= imageMemoryFixed && sizeHint <= (amount-imageMemoryFixed)/imageMemoryExpansion {
+			amount = sizeHint*imageMemoryExpansion + imageMemoryFixed
 		}
 	}
-	leave, err := b.acquireImageMemory(ctx, userID, amount)
-	if err != nil {
+	if err := b.acquireImageMemory(ctx, userID, amount); err != nil {
 		return ctx, nil, err
 	}
 	working := NewBodyMemoryBudget(amount)
 	working.owners, working.parentImageBudget = 1, b
-	working.onLastOwner = func() {
-		// A URL download or dishonest Content-Length can need additional bytes.
-		// Growth is nonblocking and bounded by the same global budget.
-		working.mu.Lock()
-		extra := working.limit - amount
-		working.mu.Unlock()
-		if extra > 0 {
-			b.mu.Lock()
-			b.used -= extra
-			b.images.used -= extra
-			b.scheduleImagesLocked()
-			b.mu.Unlock()
-		}
-		leave()
-	}
 	r := &bodyMemoryReservation{budget: working}
 	return context.WithValue(ctx, bodyMemoryReservationKey{}, r), r.release, nil
 }
 
-func (b *BodyMemoryBudget) acquireImageMemory(ctx context.Context, userID, amount int64) (func(), error) {
+func (b *BodyMemoryBudget) acquireImageMemory(ctx context.Context, userID, amount int64) error {
 	b.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		b.mu.Unlock()
-		return nil, err
+		return err
 	}
 	if amount <= 0 || amount > b.imageLimit() {
 		b.mu.Unlock()
-		return nil, ErrRequestBodyMemoryBudget
+		return ErrRequestBodyMemoryBudget
 	}
 	if b.images == nil {
 		b.images = &imageMemoryQueue{users: make(map[int64][]*imageMemoryWaiter)}
@@ -98,7 +91,7 @@ func (b *BodyMemoryBudget) acquireImageMemory(ctx context.Context, userID, amoun
 	q := b.images
 	if q.waiting >= imageMemoryMaxWaiting || len(q.users[userID]) >= imageMemoryMaxUserWaiting {
 		b.mu.Unlock()
-		return nil, ErrRequestBodyMemoryBudget
+		return ErrRequestBodyMemoryBudget
 	}
 	w := &imageMemoryWaiter{user: userID, bytes: amount, ready: make(chan struct{})}
 	if len(q.users[userID]) == 0 {
@@ -110,12 +103,11 @@ func (b *BodyMemoryBudget) acquireImageMemory(ctx context.Context, userID, amoun
 	b.mu.Unlock()
 	select {
 	case <-w.ready:
-		leave := b.imageLease(amount)
 		if err := ctx.Err(); err != nil {
-			leave()
-			return nil, err
+			b.releaseImageMemory(amount)
+			return err
 		}
-		return leave, nil
+		return nil
 	case <-ctx.Done():
 		b.mu.Lock()
 		granted := w.granted
@@ -143,9 +135,9 @@ func (b *BodyMemoryBudget) acquireImageMemory(ctx context.Context, userID, amoun
 		}
 		b.mu.Unlock()
 		if granted {
-			b.imageLease(amount)()
+			b.releaseImageMemory(amount)
 		}
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -178,16 +170,35 @@ func (b *BodyMemoryBudget) scheduleImagesLocked() {
 	}
 }
 
-func (b *BodyMemoryBudget) imageLease(amount int64) func() {
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			b.mu.Lock()
-			b.used -= amount
-			b.images.used -= amount
-			b.scheduleImagesLocked()
-			b.mu.Unlock()
-		})
+func (b *BodyMemoryBudget) releaseImageMemory(amount int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= amount
+	b.images.used -= amount
+	b.scheduleImagesLocked()
+}
+
+// FinishImagePreparation replaces this scope's peak estimate with the bytes it
+// still needs while the upstream runs. Other owners (including detached work)
+// keep their charges. A retry or response conversion can grow the budget again.
+func FinishImagePreparation(ctx context.Context, retained int64) {
+	r, _ := ctx.Value(bodyMemoryReservationKey{}).(*bodyMemoryReservation)
+	if r == nil || r.budget.parentImageBudget == nil || retained < 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || retained > r.bytes {
+		return
+	}
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.used -= r.bytes - retained
+	r.bytes = retained
+	if unused := b.limit - b.used; unused > 0 {
+		b.limit = b.used
+		b.parentImageBudget.releaseImageMemory(unused)
 	}
 }
 

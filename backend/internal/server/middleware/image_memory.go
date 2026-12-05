@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func ImageRequestMemory() gin.HandlerFunc {
 			return
 		}
 		waitCtx, stop := context.WithTimeout(c.Request.Context(), 30*time.Second)
-		ctx, release, err := pkghttputil.AdmitImageRequestMemory(waitCtx, subject.UserID, c.Request.ContentLength, strings.TrimSpace(c.GetHeader("Content-Encoding")) != "")
+		ctx, release, err := pkghttputil.AdmitImageRequestMemory(waitCtx, subject.UserID, imageMemorySizeHint(c.Request, path))
 		if err != nil {
 			stop()
 			if c.Request.Context().Err() != nil {
@@ -42,4 +43,18 @@ func ImageRequestMemory() gin.HandlerFunc {
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+func imageMemorySizeHint(req *http.Request, path string) int64 {
+	encoding := strings.TrimSpace(req.Header.Get("Content-Encoding"))
+	if req.ContentLength >= 0 && (encoding == "" || strings.EqualFold(encoding, "identity")) {
+		return req.ContentLength
+	}
+	if strings.HasSuffix(path, "/images/edits") {
+		mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+		if err == nil && mediaType == "multipart/form-data" {
+			return pkghttputil.ImageMultipartUnknownLength
+		}
+	}
+	return -1
 }
