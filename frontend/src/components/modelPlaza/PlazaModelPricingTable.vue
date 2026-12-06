@@ -33,7 +33,7 @@
           >
             <div class="border-b border-gray-200 pb-2 text-gray-400 dark:border-dark-600 dark:text-dark-500">
               {{ t('modelPlaza.table.officialPrice') }}
-              <span v-if="hasOfficialPricing" class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.unitPerMillion') }}</span>
+              <span v-if="hasOfficialPricing" class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ officialUnitLabel }}</span>
             </div>
           </th>
           <th
@@ -228,7 +228,15 @@
             </td>
           </template>
 
-          <!-- 官方价格(参考价,不乘倍率;官方有阶梯时每档一行) -->
+          <!-- 官方计价单位直接来自厂商。统一报价跨三列展示。 -->
+          <td v-if="m.official_pricing?.per_request_price != null || m.official_pricing?.token_price != null"
+            colspan="3" class="border-l border-gray-100 px-3 py-2.5 font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400">
+            <template v-if="m.official_pricing.per_request_price != null">
+              {{ formatScaled(m.official_pricing.per_request_price, 1, MIN_DECIMALS, officialSymbol(m)) }} {{ t('modelPlaza.table.perUnitRequest') }}
+            </template>
+            <template v-else>{{ official(m, m.official_pricing.token_price) }} {{ t('modelPlaza.table.tokensPerMillion') }}</template>
+          </td>
+          <template v-else>
           <td
             class="border-l border-gray-100 px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400"
           >
@@ -239,10 +247,10 @@
                 class="whitespace-nowrap leading-5"
               >
                 <span class="mr-1 font-sans text-gray-400 dark:text-dark-500" :title="t('modelPlaza.table.tierHint')">{{ tierLabel(iv) }}</span>
-                {{ official(iv.input_price) }}
+                {{ official(m, iv.input_price) }}
               </div>
             </template>
-            <template v-else>{{ official(m.official_pricing?.input_price) }}</template>
+            <template v-else>{{ official(m, m.official_pricing?.input_price) }}</template>
           </td>
           <td class="px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:text-dark-400">
             <template v-if="officialIntervals(m).length">
@@ -252,10 +260,10 @@
                 class="whitespace-nowrap leading-5"
                 :title="t('modelPlaza.table.tierHint')"
               >
-                {{ official(iv.output_price) }}
+                {{ official(m, iv.output_price) }}
               </div>
             </template>
-            <template v-else>{{ official(m.official_pricing?.output_price) }}</template>
+            <template v-else>{{ official(m, m.official_pricing?.output_price) }}</template>
           </td>
           <td class="px-3 py-2.5 align-middle">
             <template v-if="hasTierCachePricing(officialIntervals(m))">
@@ -267,16 +275,16 @@
               >
                 <template v-if="iv.cache_write_price != null || iv.cache_write_1h_price != null || iv.cache_write_12h_price != null || iv.cache_read_price != null">
                   <span class="font-sans text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWriteShort') }}</span>
-                  {{ official(iv.cache_write_price) }}
+                  {{ official(m, iv.cache_write_price) }}
                   <template v-if="iv.cache_write_1h_price != null"
-                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(iv.cache_write_1h_price)
+                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(m, iv.cache_write_1h_price)
                     }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
                   ><template v-if="iv.cache_write_12h_price != null"
-                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(iv.cache_write_12h_price)
+                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(m, iv.cache_write_12h_price)
                     }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
                   >
                   <span class="ml-1 font-sans text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheReadShort') }}</span>
-                  {{ official(iv.cache_read_price) }}
+                  {{ official(m, iv.cache_read_price) }}
                 </template>
                 <span v-else class="text-gray-400 dark:text-dark-500">-</span>
               </div>
@@ -287,22 +295,24 @@
             >
               <div>
                 <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWrite') }}</span>
-                {{ official(m.official_pricing.cache_write_price)
+                {{ official(m, m.official_pricing.cache_write_price)
                 }}<template v-if="m.official_pricing.cache_write_1h_price != null"
-                  ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(m.official_pricing.cache_write_1h_price)
+                  ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(m, m.official_pricing.cache_write_1h_price)
                   }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
                 ><template v-if="m.official_pricing.cache_write_12h_price != null"
-                  ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(m.official_pricing.cache_write_12h_price)
+                  ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(m, m.official_pricing.cache_write_12h_price)
                   }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
                 >
               </div>
               <div>
                 <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheRead') }}</span>
-                {{ official(m.official_pricing.cache_read_price) }}
+                {{ official(m, m.official_pricing.cache_read_price) }}
               </div>
             </div>
             <span v-else class="text-gray-400 dark:text-dark-500">-</span>
           </td>
+
+          </template>
 
           <!-- 折扣倍率(分时时段行展示 生效倍率×时段倍率;生图独立倍率行展示独立倍率;专属倍率划线展示原倍率) -->
           <td
@@ -400,6 +410,10 @@ const sortedModels = computed(() => {
     const ta = billingMode(a) === BILLING_MODE_TOKEN
     const tb = billingMode(b) === BILLING_MODE_TOKEN
     if (ta !== tb) return ta ? -1 : 1
+    // Compare monetary values only within the same currency.
+    if (!!a.official_pricing !== !!b.official_pricing) return a.official_pricing ? -1 : 1
+    const currencyOrder = (a.official_pricing?.currency ?? 'USD').localeCompare(b.official_pricing?.currency ?? 'USD')
+    if (currencyOrder) return currencyOrder
     const pa = a.official_pricing?.output_price ?? null
     const pb = b.official_pricing?.output_price ?? null
     if (pa != null && pb != null && pa !== pb) return pb - pa
@@ -417,6 +431,14 @@ const hasCustomRate = computed(
 const billingModes = computed(() => new Set(props.models.map(billingMode)))
 const hasTokenModels = computed(() => billingModes.value.has(BILLING_MODE_TOKEN))
 const hasOfficialPricing = computed(() => props.models.some(model => model.official_pricing != null))
+const officialUnitLabel = computed(() => {
+  const quoted = props.models.filter(m => m.official_pricing != null)
+  if (quoted.some(m => m.official_pricing?.per_request_price != null)) return t('modelPlaza.table.mixedUnits')
+  const symbols = new Set(quoted.map(officialSymbol))
+  if (symbols.size === 1 && symbols.has('$')) return t('modelPlaza.table.unitPerMillion')
+  const unit = t('modelPlaza.table.tokensPerMillion')
+  return symbols.size === 1 ? `¥ ${unit}` : unit
+})
 const paidUnitLabel = computed(() => {
   if (billingModes.value.size > 1) return t('modelPlaza.table.mixedUnits')
   if (hasTokenModels.value) return t('modelPlaza.table.unitPerMillion')
@@ -492,9 +514,13 @@ function paidRequestPrice(m: PlazaModel, value: number | null | undefined): stri
 }
 
 /** 官方参考价不乘倍率。 */
-function official(value: number | null | undefined): string {
+function officialSymbol(m: PlazaModel): string {
+  return m.official_pricing?.currency === 'CNY' ? '¥' : '$'
+}
+
+function official(m: PlazaModel, value: number | null | undefined): string {
   if (value == null) return '-'
-  return formatScaled(value, PER_MILLION, MIN_DECIMALS)
+  return formatScaled(value, PER_MILLION, MIN_DECIMALS, officialSymbol(m))
 }
 
 /** 非 token 计费的单位后缀:图片按张、视频按秒、请求按次。 */

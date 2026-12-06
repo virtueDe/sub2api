@@ -739,6 +739,7 @@ export default {
       paidPrice: 'Your Price (Discounted)',
       officialPrice: 'Official Price',
       rate: 'Rate',
+      tokensPerMillion: '/ 1M tokens',
       unitPerMillion: '$ / 1M tokens',
       unitPrice: 'Unit price',
       mixedUnits: 'Units shown per model; tokens priced per million',

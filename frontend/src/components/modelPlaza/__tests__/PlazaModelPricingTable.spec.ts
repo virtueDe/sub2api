@@ -66,6 +66,29 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('shows native CNY quotes, retains USD rows and applies the discount only to the paid columns', () => {
+    const model = tokenModel({ name: 'glm-5.4', platform: 'zhipu' })
+    model.official_pricing = { currency: 'CNY', input_price: 8e-6, output_price: 28e-6, cache_read_price: 2e-6, cache_write_price: null }
+    const wrapper = mountTable([model, tokenModel()], 0.45)
+    const row = wrapper.findAll('tbody tr').find(r => r.text().includes('glm-5.4'))!
+    const cells = row.findAll('td')
+    expect(cells[1].text()).toBe('$1.35')
+    expect(cells[4].text()).toBe('¥8.00')
+    expect(cells[5].text()).toBe('¥28.00')
+    expect(cells[6].text()).toContain('¥2.00')
+    expect(wrapper.get('thead tr').findAll('th')[2].text()).not.toMatch(/¥|\$/)
+    expect(wrapper.findAll('tbody tr').find(r => r.text().includes('claude-sonnet'))!.findAll('td')[4].text()).toBe('$3.00')
+    wrapper.unmount()
+  })
+
+  it('shows the official per-request price with its own unit', () => {
+    const model = tokenModel({ name: 'glm-image', platform: 'zhipu' })
+    model.official_pricing = { currency: 'CNY', per_request_price: 0.1, input_price: null, output_price: null, cache_read_price: null, cache_write_price: null }
+    const wrapper = mountTable([model], 0.45)
+    expect(wrapper.get('tbody td[colspan="3"]').text()).toContain('¥0.10 modelPlaza.table.perUnitRequest')
+    wrapper.unmount()
+  })
+
   it('copies the exact model ID from the clicked pricing row', async () => {
     const model = tokenModel({
       name: 'provider/Model-v2',

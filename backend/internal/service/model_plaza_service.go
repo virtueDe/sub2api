@@ -11,9 +11,11 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
-// LiteLLM → 内置兜底价卡 → 模型策略。字段为 nil 表示该项缺失（0 视为未配置）。
+// PlazaOfficialPricing is a display-only quote in its original currency. Token prices are per token.
 type PlazaOfficialPricing struct {
+	Currency           string
+	PerRequestPrice    *float64
+	TokenPrice         *float64 // Single rate when the provider quotes all tokens together.
 	InputPrice         *float64
 	OutputPrice        *float64
 	CacheWritePrice    *float64 // 5m 缓存写入（= LiteLLM cache_creation）
@@ -272,7 +274,7 @@ func (s *ModelPlazaService) ListVisibleDisplayGroups(ctx context.Context, cfg Mo
 			} else {
 				s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			}
-			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Platform, pg.Models[j].Name, officialMemo)
 		}
 		out = append(out, *pg)
 	}
@@ -409,10 +411,11 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 	return &clone
 }
 
-// lookupOfficialPricing 查询模型的官方参考价（与计费同源：LiteLLM → 内置兜底 → 模型策略），
-// 带 memo 避免同名模型重复解析。官方阶梯按无分组、无渠道的口径查阶梯表。
-// billingService 为 nil（测试场景）或查不到时返回 nil。
-func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName string, memo map[string]*PlazaOfficialPricing) *PlazaOfficialPricing {
+// Domestic quotes require an exact catalog entry. Other platforms use the existing USD billing references.
+func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, platform, modelName string, memo map[string]*PlazaOfficialPricing) *PlazaOfficialPricing {
+	if prices, domestic := plazaCNYCatalog[platform]; domestic {
+		return prices[strings.ToLower(strings.TrimSpace(modelName))]
+	}
 	if s.billingService == nil {
 		return nil
 	}
@@ -422,6 +425,7 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	var result *PlazaOfficialPricing
 	if mp, err := s.billingService.GetModelPricing(modelName); err == nil && mp != nil {
 		result = &PlazaOfficialPricing{
+			Currency:        "USD",
 			InputPrice:      nonZeroPtr(mp.InputPricePerToken),
 			OutputPrice:     nonZeroPtr(mp.OutputPricePerToken),
 			CacheWritePrice: nonZeroPtr(mp.CacheCreationPricePerToken),

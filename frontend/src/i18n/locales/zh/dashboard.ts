@@ -743,6 +743,7 @@ export default {
       paidPrice: '实付价格(折后)',
       officialPrice: '官方价格',
       rate: '折扣倍率',
+      tokensPerMillion: '/ 1M token',
       unitPerMillion: '$ / 1M token',
       unitPrice: '单价',
       mixedUnits: '单位见模型；Token 价格按百万计',

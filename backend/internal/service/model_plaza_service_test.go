@@ -582,3 +582,28 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
 }
+
+func TestModelPlazaNativeOfficialQuotes(t *testing.T) {
+	svc := &ModelPlazaService{}
+	memo := map[string]*PlazaOfficialPricing{"glm-5.4": {Currency: "USD"}}
+	quote := svc.lookupOfficialPricing(context.Background(), PlatformZhipu, "GLM-5.4", memo)
+	require.Equal(t, "CNY", quote.Currency)
+	require.Equal(t, 8e-6, *quote.InputPrice)
+	require.Equal(t, 28e-6, *quote.OutputPrice)
+	require.Nil(t, quote.CacheWritePrice)
+	require.Nil(t, svc.lookupOfficialPricing(context.Background(), PlatformKimi, "glm-5.4", memo))
+	require.Nil(t, svc.lookupOfficialPricing(context.Background(), PlatformZhipu, "glm-5.3-prime", memo))
+	free := svc.lookupOfficialPricing(context.Background(), PlatformZhipu, "glm-4v-flash", memo)
+	require.Equal(t, 0.0, *free.InputPrice)
+	kimi := svc.lookupOfficialPricing(context.Background(), PlatformKimi, "kimi-k3", memo)
+	require.Equal(t, 4e-5, *kimi.CacheWrite1hPrice)
+	mini := svc.lookupOfficialPricing(context.Background(), PlatformMiniMax, "MiniMax-M3", memo)
+	require.Len(t, mini.Intervals, 2)
+	require.Equal(t, 512000, *mini.Intervals[0].MaxTokens)
+	require.InDelta(t, 16.8e-6, *mini.Intervals[1].OutputPrice, 1e-16)
+	tiers := svc.lookupOfficialPricing(context.Background(), PlatformZhipu, "glm-4.7", memo).Intervals
+	require.Len(t, tiers, 3)
+	require.NotEqual(t, tiers[0].TierLabel, tiers[1].TierLabel)
+	require.Equal(t, 8e-6, *tiers[0].OutputPrice)
+	require.Equal(t, 14e-6, *tiers[1].OutputPrice)
+}

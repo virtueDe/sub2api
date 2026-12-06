@@ -36,8 +36,11 @@ func NewModelPlazaHandler(
 	}
 }
 
-// modelPlazaOfficialPricing 官方参考价（USD per token，与计费目录同源）。
+// modelPlazaOfficialPricing 官方参考价（原币种，token 价格按单 token 返回）。
 type modelPlazaOfficialPricing struct {
+	Currency           string   `json:"currency,omitempty"`
+	PerRequestPrice    *float64 `json:"per_request_price,omitempty"`
+	TokenPrice         *float64 `json:"token_price,omitempty"`
 	InputPrice         *float64 `json:"input_price"`
 	OutputPrice        *float64 `json:"output_price"`
 	CacheWritePrice    *float64 `json:"cache_write_price"`
@@ -251,6 +254,9 @@ func toModelPlazaOfficialPricing(p *service.PlazaOfficialPricing) *modelPlazaOff
 		return nil
 	}
 	return &modelPlazaOfficialPricing{
+		Currency:           p.Currency,
+		PerRequestPrice:    p.PerRequestPrice,
+		TokenPrice:         p.TokenPrice,
 		InputPrice:         p.InputPrice,
 		OutputPrice:        p.OutputPrice,
 		CacheWritePrice:    p.CacheWritePrice,
