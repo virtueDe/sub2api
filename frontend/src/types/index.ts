@@ -578,6 +578,13 @@ export interface GroupLocaleText {
 /** 以语言代码（en、zh…）为键的分组文案译文。 */
 export type GroupI18n = Record<string, GroupLocaleText>
 
+export type DomesticToolName = 'search' | 'fetch' | 'ocr' | 'asr' | 'tts'
+
+export type DomesticToolConfig = Partial<Record<DomesticToolName, {
+  path?: string
+  price?: number | null
+}>>
+
 // 用户侧接口返回的 name / description 已由后端按请求语言（Accept-Language）选好
 export interface Group {
   id: number
@@ -644,6 +651,7 @@ export interface Group {
 
 export interface AdminGroup extends Group {
   is_paid_entitlement: boolean
+  domestic_tool_config?: DomesticToolConfig
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -814,6 +822,7 @@ export interface UpdateApiKeyRequest {
 
 export interface CreateGroupRequest {
   name: string
+  domestic_tool_config?: DomesticToolConfig
   description?: string | null
   i18n?: GroupI18n
   platform?: GroupPlatform
@@ -882,6 +891,7 @@ export interface CreateGroupRequest {
 
 export interface UpdateGroupRequest {
   name?: string
+  domestic_tool_config?: DomesticToolConfig
   description?: string | null
   i18n?: GroupI18n
   platform?: GroupPlatform
@@ -1936,6 +1946,11 @@ export interface UsageLog {
   image_output_size: string | null
   image_size_source: ImageSizeSource | null
   image_size_breakdown: ImageSizeBreakdown | null
+  domestic_tool_usage?: {
+    tool: DomesticToolName
+    quantity: number
+    unit: 'calls' | 'pages' | 'seconds' | 'characters'
+  }
   image_input_tokens: number
   image_input_cost: number
   image_output_tokens: number

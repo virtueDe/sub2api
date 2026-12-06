@@ -36,6 +36,9 @@ const messages: Record<string, string> = {
   'usage.outputTps': 'Output TPS',
   'admin.usage.userDeletedBadge': 'Deleted',
   'usage.costDetails': 'Cost Breakdown',
+  'usage.unitPrice': 'Per-request price',
+  'usage.domesticToolQuantity': 'Billable tool usage',
+  'usage.domesticToolSeconds': '{quantity} s',
   'admin.usage.inputCost': 'Input Cost',
   'admin.usage.outputCost': 'Output Cost',
   'admin.usage.cacheCreationCost': 'Cache Creation Cost',
@@ -95,7 +98,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, values?: { quantity?: string }) =>
+        (localizedMessages[locale][key] ?? messages[key] ?? key).replace('{quantity}', values?.quantity ?? ''),
     }),
   }
 })
@@ -149,6 +153,28 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
+  it('shows measured tool usage in the table and cost details', async () => {
+    const row = {
+      ...baseImageRow,
+      billing_mode: 'per_request',
+      request_id: 'asr',
+      model: 'asr',
+      image_count: 0,
+      domestic_tool_usage: { tool: 'asr', quantity: 15, unit: 'seconds' } as const,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, Teleport: true } },
+    })
+
+    expect(wrapper.get('[data-request-id="asr"]').text()).toContain('15 s')
+    const tooltipTriggers = wrapper.get('[data-request-id="asr"]').findAll('.group.relative')
+    await tooltipTriggers[tooltipTriggers.length - 1].trigger('mouseenter')
+    await nextTick()
+    expect(wrapper.text()).toContain('Billable tool usage15 s')
+    expect(wrapper.text()).not.toContain('Per-request price')
+  })
+
   it('opens details for token billed images and saved image details, while skipping ordinary text', async () => {
     const wrapper = mount(UsageTable, {
       props: {

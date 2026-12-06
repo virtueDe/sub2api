@@ -1150,6 +1150,18 @@ export default {
         searchPricePer1k: '搜索每千次价格（USD）',
         pricePlaceholder: '可选'
       },
+      domesticTools: {
+        title: '工具接口与定价',
+        description: '上游域名来自账号设置。价格留空停用工具，填 0 免费调用。',
+        upstreamPath: '上游接口路径',
+        defaultPath: '默认 · {path}',
+        customPath: '自定义路径',
+        price: '价格（USD / {unit}）',
+        thousandCalls: '千次',
+        thousandPages: '千页',
+        hour: '小时',
+        tenThousandCharacters: '万计费字符'
+      },
       modelPricing: {
         title: '分组逐模型定价',
         description: '匹配模型后覆盖渠道和内置价格。长上下文阶梯沿用官方/预设价卡，无需再手填区间。音频可用按次层级配置 realtime、tts、stt。',

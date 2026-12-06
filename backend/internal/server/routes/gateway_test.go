@@ -108,6 +108,35 @@ func TestGatewayRoutesAlphaSearchRejectsUnsupportedGroup(t *testing.T) {
 	require.Contains(t, w.Body.String(), "only available for OpenAI and Composite groups")
 }
 
+func TestGatewayRoutesDomesticToolsPlatformAndPricingGate(t *testing.T) {
+	for _, tc := range []struct {
+		platform string
+		want     int
+	}{
+		{service.PlatformDeepseek, http.StatusForbidden},
+		{service.PlatformKimi, http.StatusForbidden},
+		{service.PlatformZhipu, http.StatusForbidden},
+		{service.PlatformMiniMax, http.StatusForbidden},
+		{service.PlatformOpenAI, http.StatusNotFound},
+		{service.PlatformGrok, http.StatusNotFound},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			router := newGatewayRoutesTestRouter(tc.platform)
+			for _, tool := range []string{"searc", "search", "fetch", "ocr", "asr", "tts"} {
+				req := httptest.NewRequest(http.MethodPost, "/v1/tools/"+tool, strings.NewReader(`{"upstream_field":true}`))
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				require.Equal(t, tc.want, w.Code, "tool=%s: %s", tool, w.Body.String())
+				if tc.want == http.StatusForbidden {
+					require.Contains(t, w.Body.String(), "Tool pricing is not configured")
+				} else {
+					require.Contains(t, w.Body.String(), "Tool API is not supported")
+				}
+			}
+		})
+	}
+}
+
 func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 

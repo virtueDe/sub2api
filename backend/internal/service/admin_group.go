@@ -415,6 +415,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
+	domesticTools, err := normalizeGroupDomesticToolConfig(platform, input.DomesticToolConfig)
+	if err != nil {
+		return nil, err
+	}
 	// 固定账号 manifest 配置：账号绑定发生在创建之后，创建时无法校验成员关系，
 	// 拒绝开启并在创建后的编辑里配置。
 	if normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig).Enabled {
@@ -641,6 +645,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		DefaultMappedModel:              input.DefaultMappedModel,
 		MessagesDispatchModelConfig:     normalizeOpenAIMessagesDispatchModelConfig(input.MessagesDispatchModelConfig),
 		ModelAllowlist:                  modelAllowlist,
+		DomesticToolConfig:              domesticTools,
 		// 固定账号 manifest 配置：账号绑定发生在分组创建之后，创建路径禁止开启，
 		// 成员关系无从校验（前端创建对话框也不展示）。
 		CodexModelsManifestConfig:   normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig),
@@ -809,6 +814,14 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.Platform != "" {
 		group.Platform = input.Platform
+	}
+	if input.DomesticToolConfig != nil {
+		group.DomesticToolConfig, err = normalizeGroupDomesticToolConfig(group.Platform, *input.DomesticToolConfig)
+		if err != nil {
+			return nil, err
+		}
+	} else if !IsCNProvider(group.Platform) && len(group.DomesticToolConfig) > 0 {
+		group.DomesticToolConfig = domain.DomesticToolConfig{}
 	}
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {
@@ -1192,6 +1205,26 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	return group, nil
+}
+
+func normalizeGroupDomesticToolConfig(platform string, config domain.DomesticToolConfig) (domain.DomesticToolConfig, error) {
+	if !IsCNProvider(platform) {
+		return domain.DomesticToolConfig{}, nil
+	}
+	result := make(domain.DomesticToolConfig, len(config))
+	for tool, setting := range config {
+		if tool.DefaultPath() == "" {
+			return nil, infraerrors.BadRequest("INVALID_DOMESTIC_TOOL_CONFIG", fmt.Sprintf("unknown tool %q", tool))
+		}
+		if setting.Path != "" && !domain.ValidDomesticToolPath(setting.Path) {
+			return nil, infraerrors.BadRequest("INVALID_DOMESTIC_TOOL_CONFIG", fmt.Sprintf("%s endpoint must be an absolute URL path", tool))
+		}
+		if setting.Price != nil && (*setting.Price < 0 || math.IsNaN(*setting.Price) || math.IsInf(*setting.Price, 0)) {
+			return nil, infraerrors.BadRequest("INVALID_DOMESTIC_TOOL_CONFIG", fmt.Sprintf("%s price must be a finite non-negative number", tool))
+		}
+		result[tool] = setting
+	}
+	return result, nil
 }
 
 func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) ([]ChannelModelPricing, error) {
