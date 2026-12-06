@@ -40,7 +40,9 @@ func ValidDomesticToolPath(path string) bool {
 			return false
 		}
 		for _, c := range segment {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
+			isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			isDigit := c >= '0' && c <= '9'
+			if !isLetter && !isDigit && !strings.ContainsRune("-._~", c) {
 				return false
 			}
 		}

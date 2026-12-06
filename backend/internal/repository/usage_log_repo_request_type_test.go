@@ -1149,8 +1149,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 	t.Run("service_tier_and_tool_usage_are_scanned", func(t *testing.T) {
 		now := time.Now().UTC()
 		toolUsage := &service.DomesticToolUsage{Tool: "asr", Quantity: 90.5}
-		toolUsageJSON := domesticToolUsageJSON(toolUsage)
-		require.JSONEq(t, `{"tool":"asr","quantity":90.5}`, toolUsageJSON.(string))
+		toolUsageJSON, ok := domesticToolUsageJSON(toolUsage).(string)
+		require.True(t, ok, "expected tool usage to be encoded as a JSON string")
+		require.JSONEq(t, `{"tool":"asr","quantity":90.5}`, toolUsageJSON)
 		log, err := scanUsageLog(usageLogScannerStub{values: []any{
 			int64(3),
 			int64(12),
@@ -1208,7 +1209,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_12h_tokens
 			now,
 			false, // has_image_generation
-			sql.NullString{Valid: true, String: toolUsageJSON.(string)},
+			sql.NullString{Valid: true, String: toolUsageJSON},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
