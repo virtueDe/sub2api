@@ -280,6 +280,10 @@ func (Group) Fields() []ent.Field {
 			Default(domain.GroupModelAllowlist{}).
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
 			Comment("分组模型白名单：同时约束模型列表接口与请求准入"),
+		field.JSON("domestic_tool_config", domain.DomesticToolConfig{}).
+			Default(domain.DomesticToolConfig{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("国产模型分组的工具上游路径和计费价格"),
 		field.JSON("codex_models_manifest_config", domain.GroupCodexModelsManifestConfig{}).
 			Default(domain.GroupCodexModelsManifestConfig{}).
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).

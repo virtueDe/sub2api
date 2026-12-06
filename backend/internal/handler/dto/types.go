@@ -198,6 +198,7 @@ type AdminGroup struct {
 	DefaultMappedModel          string                                   `json:"default_mapped_model"`
 	MessagesDispatchModelConfig domain.OpenAIMessagesDispatchModelConfig `json:"messages_dispatch_model_config"`
 	ModelAllowlist              service.GroupModelAllowlist              `json:"model_allowlist"`
+	DomesticToolConfig          domain.DomesticToolConfig                `json:"domestic_tool_config"`
 	// 固定账号获取 Codex Model Manifest 配置（仅 openai 平台使用）。
 	CodexModelsManifestConfig domain.GroupCodexModelsManifestConfig `json:"codex_models_manifest_config"`
 
@@ -601,6 +602,12 @@ type BatchUpdateRedeemCodesRequest struct {
 }
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
+type DomesticToolUsage struct {
+	Tool     domain.DomesticTool `json:"tool"`
+	Quantity float64             `json:"quantity"`
+	Unit     string              `json:"unit"`
+}
+
 type UsageLog struct {
 	ID        int64  `json:"id"`
 	UserID    int64  `json:"user_id"`
@@ -657,17 +664,18 @@ type UsageLog struct {
 	FirstTokenMs       *int `json:"first_token_ms"`
 
 	// 图片生成字段
-	ImageCount         int            `json:"image_count"`
-	ImageSize          *string        `json:"image_size"`
-	ImageInputSize     *string        `json:"image_input_size"`
-	ImageOutputSize    *string        `json:"image_output_size"`
-	ImageInputTokens   int            `json:"image_input_tokens"`
-	ImageInputCost     float64        `json:"image_input_cost"`
-	ImageOutputTokens  int            `json:"image_output_tokens"`
-	ImageOutputCost    float64        `json:"image_output_cost"`
-	ImageSizeSource    *string        `json:"image_size_source"`
-	ImageSizeBreakdown map[string]int `json:"image_size_breakdown"`
-	MediaType          *string        `json:"media_type"`
+	ImageCount         int                `json:"image_count"`
+	ImageSize          *string            `json:"image_size"`
+	ImageInputSize     *string            `json:"image_input_size"`
+	ImageOutputSize    *string            `json:"image_output_size"`
+	ImageInputTokens   int                `json:"image_input_tokens"`
+	ImageInputCost     float64            `json:"image_input_cost"`
+	ImageOutputTokens  int                `json:"image_output_tokens"`
+	ImageOutputCost    float64            `json:"image_output_cost"`
+	ImageSizeSource    *string            `json:"image_size_source"`
+	ImageSizeBreakdown map[string]int     `json:"image_size_breakdown"`
+	DomesticToolUsage  *DomesticToolUsage `json:"domestic_tool_usage,omitempty"`
+	MediaType          *string            `json:"media_type"`
 
 	VideoCount               int      `json:"video_count,omitempty"`
 	VideoResolution          *string  `json:"video_resolution,omitempty"`

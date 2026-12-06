@@ -28,6 +28,13 @@ func TestUsageLogFromService_IncludesOpenAIWSMode(t *testing.T) {
 	require.False(t, UsageLogFromServiceAdmin(httpLog).OpenAIWSMode)
 }
 
+func TestUsageLogFromService_IncludesDomesticToolUsage(t *testing.T) {
+	log := &service.UsageLog{DomesticToolUsage: &service.DomesticToolUsage{Tool: "ocr", Quantity: 3}}
+	expected := &DomesticToolUsage{Tool: "ocr", Quantity: 3, Unit: "pages"}
+	require.Equal(t, expected, UsageLogFromService(log).DomesticToolUsage)
+	require.Equal(t, expected, UsageLogFromServiceAdmin(log).DomesticToolUsage)
+}
+
 func TestUsageLogFromService_PreservesNativeCompactionAndStream(t *testing.T) {
 	t.Parallel()
 

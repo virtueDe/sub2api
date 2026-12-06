@@ -168,8 +168,11 @@
         </template>
 
         <template #cell-tokens="{ row }">
+          <span v-if="row.domestic_tool_usage" class="text-sm font-medium tabular-nums text-gray-900 dark:text-white">
+            {{ formatDomesticToolQuantity(row.domestic_tool_usage) }}
+          </span>
           <!-- 图片生成请求（仅按次计费时显示图片格式） -->
-          <div v-if="isImageUsage(row)" class="flex items-center gap-1.5">
+          <div v-else-if="isImageUsage(row)" class="flex items-center gap-1.5">
             <svg class="h-4 w-4 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
@@ -452,6 +455,10 @@
           <!-- Cost Breakdown -->
           <div class="mb-2 border-b border-gray-700 pb-1.5">
             <div class="text-xs font-semibold text-gray-300 mb-1">{{ t('usage.costDetails') }}</div>
+            <div v-if="tooltipData?.domestic_tool_usage" class="flex items-center justify-between gap-4">
+              <span class="text-gray-400">{{ t('usage.domesticToolQuantity') }}</span>
+              <span class="font-medium text-white">{{ formatDomesticToolQuantity(tooltipData.domestic_tool_usage) }}</span>
+            </div>
             <div v-if="tooltipData && tooltipData.input_cost > 0" class="flex items-center justify-between gap-4">
               <span class="text-gray-400">{{ t('admin.usage.inputCost') }}</span>
               <span class="font-medium text-white">${{ tooltipData.input_cost.toFixed(8) }}</span>
@@ -521,7 +528,7 @@
                 <span class="font-medium text-white">${{ tooltipData.total_cost?.toFixed(8) || '0.00000000' }}</span>
               </div>
             </template>
-            <div v-else class="flex items-center justify-between gap-4">
+            <div v-else-if="!tooltipData?.domestic_tool_usage" class="flex items-center justify-between gap-4">
               <span class="text-gray-400">{{ t('usage.unitPrice') }}</span>
               <span class="font-medium text-sky-300">${{ tooltipData?.total_cost?.toFixed(8) || '0.00000000' }}</span>
             </div>
@@ -636,6 +643,17 @@ import Icon from '@/components/icons/Icon.vue'
 import { fetchBatch, getEntry } from '@/utils/ipGeoLookup'
 import type { AdminUsageLog } from '@/types'
 import type { Column } from '@/components/common/types'
+
+function formatDomesticToolQuantity(usage: NonNullable<AdminUsageLog['domestic_tool_usage']>): string {
+  const quantity = usage.quantity.toLocaleString(undefined, { maximumFractionDigits: 6 })
+  const message = {
+    calls: 'usage.domesticToolCalls',
+    pages: 'usage.domesticToolPages',
+    seconds: 'usage.domesticToolSeconds',
+    characters: 'usage.domesticToolCharacters'
+  }[usage.unit]
+  return t(message, { quantity })
+}
 
 interface Props {
   data: AdminUsageLog[]

@@ -1153,6 +1153,18 @@ export default {
         searchPricePer1k: 'Search price per 1k calls (USD)',
         pricePlaceholder: 'optional'
       },
+      domesticTools: {
+        title: 'Tool Endpoints and Pricing',
+        description: 'The account settings supply the upstream domain. Leave the price empty to disable the tool, or enter 0 for free calls.',
+        upstreamPath: 'Upstream endpoint path',
+        defaultPath: 'Default · {path}',
+        customPath: 'Custom path',
+        price: 'Price (USD / {unit})',
+        thousandCalls: '1,000 calls',
+        thousandPages: '1,000 pages',
+        hour: 'hour',
+        tenThousandCharacters: '10,000 billable characters'
+      },
       modelPricing: {
         title: 'Per-model group pricing',
         description: 'Overrides channel and built-in prices for matching models. Long-context tiers come from official presets — do not enter custom intervals. Use per-request tiers such as realtime, tts, and stt for audio.',

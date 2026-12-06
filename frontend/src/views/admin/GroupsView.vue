@@ -1483,6 +1483,11 @@
           </div>
         </div>
 
+        <DomesticToolConfigFields
+          v-if="supportsDomesticTools(createForm.platform)"
+          v-model="createDomesticTools"
+        />
+
         <!-- Grok Voice 显式定价（仅 grok 平台） -->
         <div
           v-if="createForm.platform === 'grok'"
@@ -3121,6 +3126,11 @@
           </div>
         </div>
 
+        <DomesticToolConfigFields
+          v-if="supportsDomesticTools(editForm.platform)"
+          v-model="editDomesticTools"
+        />
+
         <!-- Grok Voice 显式定价（仅 grok 平台） -->
         <div
           v-if="editForm.platform === 'grok'"
@@ -4375,6 +4385,12 @@ import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesMo
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
+import DomesticToolConfigFields from "@/components/admin/group/DomesticToolConfigFields.vue";
+import {
+  createDomesticToolForm,
+  serializeDomesticToolForm,
+  supportsDomesticTools,
+} from "@/components/admin/group/domesticTools";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
@@ -5024,6 +5040,9 @@ const submitEditAllowlistCustomEntry = () => {
     editAllowlistCustomErrorKey.value = `admin.groups.modelAllowlist.errors.${error}`;
   }
 };
+
+const createDomesticTools = ref(createDomesticToolForm());
+const editDomesticTools = ref(createDomesticToolForm());
 
 const createForm = reactive({
   name: "",
@@ -5910,6 +5929,7 @@ const closeCreateModal = () => {
   createForm.audio_realtime_price_per_min = null;
   createForm.audio_tts_price_per_million_chars = null;
   createForm.audio_stt_price_per_hour = null;
+  createDomesticTools.value = createDomesticToolForm();
   createForm.peak_rate_enabled = false;
   createForm.peak_start = "";
   createForm.peak_end = "";
@@ -6081,6 +6101,9 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createGroupForm,
+      domestic_tool_config: supportsDomesticTools(createForm.platform)
+        ? serializeDomesticToolForm(createDomesticTools.value)
+        : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6270,6 +6293,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.audio_realtime_price_per_min = group.audio_realtime_price_per_min ?? null;
   editForm.audio_tts_price_per_million_chars = group.audio_tts_price_per_million_chars ?? null;
   editForm.audio_stt_price_per_hour = group.audio_stt_price_per_hour ?? null;
+  editDomesticTools.value = createDomesticToolForm(group.domestic_tool_config);
   editForm.peak_rate_enabled = group.peak_rate_enabled ?? false;
   editForm.peak_start = group.peak_start ?? "";
   editForm.peak_end = group.peak_end ?? "";
@@ -6388,6 +6412,7 @@ const closeEditModal = () => {
   editForm.audio_realtime_price_per_min = null;
   editForm.audio_tts_price_per_million_chars = null;
   editForm.audio_stt_price_per_hour = null;
+  editDomesticTools.value = createDomesticToolForm();
   resetMessagesDispatchFormState(editForm);
   editForm.allow_live = false;
   resetModelAllowlistState(editModelAllowlistState);
@@ -6439,6 +6464,9 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      domestic_tool_config: supportsDomesticTools(editForm.platform)
+        ? serializeDomesticToolForm(editDomesticTools.value)
+        : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,

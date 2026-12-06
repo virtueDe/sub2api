@@ -108,6 +108,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			log.CacheCreation12hTokens,
 			createdAt,
 			nil, // image_generation
+			nil, // domestic_tool_usage
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -208,6 +209,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			log.CacheCreation12hTokens,
 			createdAt,
 			nil, // image_generation
+			nil, // domestic_tool_usage
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -288,8 +290,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-5])
-	require.Equal(t, true, prepared.args[len(prepared.args)-5])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-6])
+	require.Equal(t, true, prepared.args[len(prepared.args)-6])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[30])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -977,7 +979,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,     // cache_creation_30m_tokens
 			0,     // cache_creation_12h_tokens
 			now,
-			false, // has_image_generation
+			false,            // has_image_generation
+			sql.NullString{}, // domestic_tool_usage
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
@@ -1062,7 +1065,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
-			false, // has_image_generation
+			false,            // has_image_generation
+			sql.NullString{}, // domestic_tool_usage
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1130,7 +1134,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
-			false, // has_image_generation
+			false,            // has_image_generation
+			sql.NullString{}, // domestic_tool_usage
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1141,8 +1146,11 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		require.True(t, log.NativeCompactionV2)
 	})
 
-	t.Run("service_tier_is_scanned", func(t *testing.T) {
+	t.Run("service_tier_and_tool_usage_are_scanned", func(t *testing.T) {
 		now := time.Now().UTC()
+		toolUsage := &service.DomesticToolUsage{Tool: "asr", Quantity: 90.5}
+		toolUsageJSON := domesticToolUsageJSON(toolUsage)
+		require.JSONEq(t, `{"tool":"asr","quantity":90.5}`, toolUsageJSON.(string))
 		log, err := scanUsageLog(usageLogScannerStub{values: []any{
 			int64(3),
 			int64(12),
@@ -1200,10 +1208,12 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_12h_tokens
 			now,
 			false, // has_image_generation
+			sql.NullString{Valid: true, String: toolUsageJSON.(string)},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
+		require.Equal(t, toolUsage, log.DomesticToolUsage)
 	})
 
 }

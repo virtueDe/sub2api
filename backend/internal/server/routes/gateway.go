@@ -341,6 +341,12 @@ func RegisterGatewayRoutes(
 		}
 		gateway.POST("/tts", voiceHandler("tts"))
 		gateway.POST("/stt", voiceHandler("stt"))
+		gateway.POST("/tools/searc", h.OpenAIGateway.DomesticTool(domain.DomesticToolSearch))
+		gateway.POST("/tools/search", h.OpenAIGateway.DomesticTool(domain.DomesticToolSearch))
+		gateway.POST("/tools/fetch", h.OpenAIGateway.DomesticTool(domain.DomesticToolFetch))
+		gateway.POST("/tools/ocr", h.OpenAIGateway.DomesticTool(domain.DomesticToolOCR))
+		gateway.POST("/tools/asr", h.OpenAIGateway.DomesticTool(domain.DomesticToolASR))
+		gateway.POST("/tools/tts", h.OpenAIGateway.DomesticTool(domain.DomesticToolTTS))
 		gateway.POST("/custom-voices", voiceHandler("custom-voices"))
 		customVoicePathHandler := func(c *gin.Context) {
 			if getGroupPlatform(c) != service.PlatformGrok {

@@ -173,6 +173,9 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 	if groupIn.I18n != nil {
 		builder = builder.SetI18n(groupIn.I18n)
 	}
+	if groupIn.DomesticToolConfig != nil {
+		builder = builder.SetDomesticToolConfig(groupIn.DomesticToolConfig)
+	}
 
 	created, err := builder.Save(ctx)
 	if err != nil {
@@ -446,6 +449,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		i18n = service.GroupI18n{}
 	}
 	builder = builder.SetI18n(i18n)
+	if groupIn.DomesticToolConfig != nil {
+		builder = builder.SetDomesticToolConfig(groupIn.DomesticToolConfig)
+	}
 
 	updated, err := builder.Save(ctx)
 	if err != nil {

@@ -850,6 +850,12 @@ func (_c *GroupCreate) SetNillableModelAllowlist(v *domain.GroupModelAllowlist) 
 	return _c
 }
 
+// SetDomesticToolConfig sets the "domestic_tool_config" field.
+func (_c *GroupCreate) SetDomesticToolConfig(v domain.DomesticToolConfig) *GroupCreate {
+	_c.mutation.SetDomesticToolConfig(v)
+	return _c
+}
+
 // SetCodexModelsManifestConfig sets the "codex_models_manifest_config" field.
 func (_c *GroupCreate) SetCodexModelsManifestConfig(v domain.GroupCodexModelsManifestConfig) *GroupCreate {
 	_c.mutation.SetCodexModelsManifestConfig(v)
@@ -1243,6 +1249,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultModelAllowlist
 		_c.mutation.SetModelAllowlist(v)
 	}
+	if _, ok := _c.mutation.DomesticToolConfig(); !ok {
+		v := group.DefaultDomesticToolConfig
+		_c.mutation.SetDomesticToolConfig(v)
+	}
 	if _, ok := _c.mutation.CodexModelsManifestConfig(); !ok {
 		v := group.DefaultCodexModelsManifestConfig
 		_c.mutation.SetCodexModelsManifestConfig(v)
@@ -1459,6 +1469,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ModelAllowlist(); !ok {
 		return &ValidationError{Name: "model_allowlist", err: errors.New(`ent: missing required field "Group.model_allowlist"`)}
+	}
+	if _, ok := _c.mutation.DomesticToolConfig(); !ok {
+		return &ValidationError{Name: "domestic_tool_config", err: errors.New(`ent: missing required field "Group.domestic_tool_config"`)}
 	}
 	if _, ok := _c.mutation.CodexModelsManifestConfig(); !ok {
 		return &ValidationError{Name: "codex_models_manifest_config", err: errors.New(`ent: missing required field "Group.codex_models_manifest_config"`)}
@@ -1768,6 +1781,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ModelAllowlist(); ok {
 		_spec.SetField(group.FieldModelAllowlist, field.TypeJSON, value)
 		_node.ModelAllowlist = value
+	}
+	if value, ok := _c.mutation.DomesticToolConfig(); ok {
+		_spec.SetField(group.FieldDomesticToolConfig, field.TypeJSON, value)
+		_node.DomesticToolConfig = value
 	}
 	if value, ok := _c.mutation.CodexModelsManifestConfig(); ok {
 		_spec.SetField(group.FieldCodexModelsManifestConfig, field.TypeJSON, value)
@@ -2944,6 +2961,18 @@ func (u *GroupUpsert) SetModelAllowlist(v domain.GroupModelAllowlist) *GroupUpse
 // UpdateModelAllowlist sets the "model_allowlist" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateModelAllowlist() *GroupUpsert {
 	u.SetExcluded(group.FieldModelAllowlist)
+	return u
+}
+
+// SetDomesticToolConfig sets the "domestic_tool_config" field.
+func (u *GroupUpsert) SetDomesticToolConfig(v domain.DomesticToolConfig) *GroupUpsert {
+	u.Set(group.FieldDomesticToolConfig, v)
+	return u
+}
+
+// UpdateDomesticToolConfig sets the "domestic_tool_config" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateDomesticToolConfig() *GroupUpsert {
+	u.SetExcluded(group.FieldDomesticToolConfig)
 	return u
 }
 
@@ -4261,6 +4290,20 @@ func (u *GroupUpsertOne) SetModelAllowlist(v domain.GroupModelAllowlist) *GroupU
 func (u *GroupUpsertOne) UpdateModelAllowlist() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateModelAllowlist()
+	})
+}
+
+// SetDomesticToolConfig sets the "domestic_tool_config" field.
+func (u *GroupUpsertOne) SetDomesticToolConfig(v domain.DomesticToolConfig) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDomesticToolConfig(v)
+	})
+}
+
+// UpdateDomesticToolConfig sets the "domestic_tool_config" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateDomesticToolConfig() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDomesticToolConfig()
 	})
 }
 
@@ -5763,6 +5806,20 @@ func (u *GroupUpsertBulk) SetModelAllowlist(v domain.GroupModelAllowlist) *Group
 func (u *GroupUpsertBulk) UpdateModelAllowlist() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateModelAllowlist()
+	})
+}
+
+// SetDomesticToolConfig sets the "domestic_tool_config" field.
+func (u *GroupUpsertBulk) SetDomesticToolConfig(v domain.DomesticToolConfig) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDomesticToolConfig(v)
+	})
+}
+
+// UpdateDomesticToolConfig sets the "domestic_tool_config" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateDomesticToolConfig() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDomesticToolConfig()
 	})
 }
 
