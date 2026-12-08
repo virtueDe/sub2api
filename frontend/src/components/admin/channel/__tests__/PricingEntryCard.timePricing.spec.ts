@@ -2,6 +2,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import PricingEntryCard from '../PricingEntryCard.vue'
 import type { PricingFormEntry } from '../types'
+import { formReferenceVideoPricesToAPI } from '../types'
 import channelsAPI from '@/api/admin/channels'
 
 vi.mock('@/api/admin/channels', () => ({
@@ -77,6 +78,32 @@ describe('PricingEntryCard time pricing visibility', () => {
       time_pricing: { timezone: 'Asia/Shanghai', weekdays_only: false, periods: [] },
     })
     expect(entry.time_pricing.periods).toHaveLength(1)
+  })
+})
+
+describe('PricingEntryCard reference video pricing', () => {
+  it('sets and clears a resolution override independently of the default price', async () => {
+    const entry = {
+      ...createEntry('video'),
+      reference_video_price_per_second: 0.19,
+      reference_video_prices_per_second: { '720p': 0.31 },
+    }
+    const wrapper = shallowMount(PricingEntryCard, {
+      props: { entry, enableReferenceVideoPricing: true },
+    })
+    const update = () => wrapper.emitted('update')!.at(-1)![0] as PricingFormEntry
+
+    await wrapper.get('[data-reference-resolution="1080p"]').setValue('0')
+    expect(formReferenceVideoPricesToAPI(update().reference_video_prices_per_second)).toEqual({
+      '720p': 0.31,
+      '1080p': 0,
+    })
+    expect(update().reference_video_price_per_second).toBe(0.19)
+    await wrapper.setProps({ entry: update() })
+
+    await wrapper.get('[data-reference-resolution="720p"]').setValue('')
+    expect(formReferenceVideoPricesToAPI(update().reference_video_prices_per_second)).toEqual({ '1080p': 0 })
+    expect(entry.reference_video_prices_per_second).toEqual({ '720p': 0.31 })
   })
 })
 

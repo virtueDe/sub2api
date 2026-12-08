@@ -9,6 +9,9 @@ import (
 )
 
 func completeVideoReferenceEstimate(endpoint service.GrokMediaEndpoint, estimate *service.InflightEstimateRequest) {
+	if estimate.ReferenceVideoBilling != nil && estimate.ReferenceVideoBilling.ResolutionPending {
+		estimate.VideoResolution = ""
+	}
 	if estimate.VideoDurationSeconds > 0 {
 		return
 	}
@@ -24,9 +27,9 @@ func completeVideoReferenceEstimate(endpoint service.GrokMediaEndpoint, estimate
 	}
 }
 
-func (h *OpenAIGatewayHandler) quoteVideoRequest(c *gin.Context, key *service.APIKey, endpoint service.GrokMediaEndpoint, model string, estimate service.InflightEstimateRequest, body []byte, contentType string, unified bool) {
+func (h *OpenAIGatewayHandler) quoteVideoRequest(c *gin.Context, key *service.APIKey, endpoint service.GrokMediaEndpoint, model, resolution string, estimate service.InflightEstimateRequest, body []byte, contentType string, unified bool) {
 	ctx := c.Request.Context()
-	snapshot := h.gatewayService.VideoReferenceTariff(ctx, key, clientRequestedModel(c, model), model, !endpoint.IsSeedance() && !endpoint.IsProviderVideoCreate())
+	snapshot := h.gatewayService.VideoReferenceTariff(ctx, key, clientRequestedModel(c, model), model, !endpoint.IsSeedance() && !endpoint.IsProviderVideoCreate(), resolution)
 	quote := gin.H{
 		"object": "video.quote", "model": clientRequestedModel(c, model),
 		"reference_video_pricing_configured": snapshot != nil,
@@ -40,6 +43,9 @@ func (h *OpenAIGatewayHandler) quoteVideoRequest(c *gin.Context, key *service.AP
 		}
 		_, referenceCost := snapshot.ReferenceCost()
 		quote["reference_video_price_per_second"] = snapshot.PricePerSecond
+		if snapshot.ResolutionPending {
+			quote["reference_video_price_is_upper_bound"] = true
+		}
 		quote["reference_video_cost_usd"] = service.QuantizeUsageBillingAmount(referenceCost)
 		quote["reference_video_rate_multiplier"] = snapshot.RateMultiplier
 		if snapshot.PricePerSecond > 0 {

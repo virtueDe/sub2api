@@ -268,21 +268,38 @@
           </div>
         </div>
 
-        <label v-if="enableReferenceVideoPricing && entry.billing_mode !== 'image'" class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
-          {{ t('admin.channels.form.referenceVideoPrice') }}
-          <input
-            :value="entry.reference_video_price_per_second"
-            @input="emitField('reference_video_price_per_second', ($event.target as HTMLInputElement).value)"
-            type="number"
-            step="any"
-            min="0"
-            class="input mt-1 block w-48 text-sm"
-            data-testid="reference-video-price"
-          />
-          <span class="mt-1 block font-normal">
+        <fieldset v-if="enableReferenceVideoPricing && entry.billing_mode !== 'image'" class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+          <legend class="font-medium">{{ t('admin.channels.form.referenceVideoPrice') }}</legend>
+          <p class="mt-1">
             {{ t('admin.channels.form.referenceVideoPriceHint') }}
-          </span>
-        </label>
+          </p>
+          <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <label>
+              {{ t('admin.channels.form.referenceVideoDefaultPrice') }}
+              <input
+                :value="entry.reference_video_price_per_second"
+                @input="emitField('reference_video_price_per_second', ($event.target as HTMLInputElement).value)"
+                type="number"
+                step="any"
+                min="0"
+                class="input mt-1 w-full text-sm"
+                data-testid="reference-video-price"
+              />
+            </label>
+            <label v-for="resolution in VIDEO_RESOLUTIONS" :key="resolution">
+              {{ resolution }}
+              <input
+                :value="entry.reference_video_prices_per_second?.[resolution]"
+                @input="updateReferenceVideoPrice(resolution, ($event.target as HTMLInputElement).value)"
+                type="number"
+                step="any"
+                min="0"
+                class="input mt-1 w-full text-sm"
+                :data-reference-resolution="resolution"
+              />
+            </label>
+          </div>
+        </fieldset>
 
         <div class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="reasoning-effort-multipliers">
           <div class="flex items-center justify-between gap-2">
@@ -338,6 +355,7 @@ import { perTokenToMTok, getPlatformTagClass, isValidPositiveMultiplier, validat
 import { REASONING_EFFORT_LEVELS, type ReasoningEffortLevel } from '@/constants/channel'
 import type { BillingMode } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
+import { VIDEO_RESOLUTIONS } from '@/components/account/videoModelRoutes'
 
 const { t } = useI18n()
 
@@ -390,6 +408,13 @@ function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: st
 
 function emitField(field: keyof PricingFormEntry, value: string) {
   emit('update', { ...props.entry, [field]: value === '' ? null : value })
+}
+
+function updateReferenceVideoPrice(resolution: string, value: string) {
+  const prices = { ...props.entry.reference_video_prices_per_second }
+  if (value === '') delete prices[resolution]
+  else prices[resolution] = value
+  emit('update', { ...props.entry, reference_video_prices_per_second: prices })
 }
 
 function addInterval() {

@@ -1242,13 +1242,8 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 		if strings.TrimSpace(out[i].Platform) == "" {
 			out[i].Platform = platform
 		}
-		if price := out[i].ReferenceVideoPricePerSecond; price != nil {
-			if !supportsReferenceVideoPricing(platform) || out[i].BillingMode == BillingModeImage {
-				return nil, infraerrors.BadRequest("REFERENCE_VIDEO_PRICE_UNSUPPORTED", "reference video pricing requires a video-capable group and a video model")
-			}
-			if *price < 0 || math.IsNaN(*price) || math.IsInf(*price, 0) {
-				return nil, infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_PRICE", "reference video price per second must be finite and non-negative")
-			}
+		if err := normalizeGroupReferenceVideoPricing(platform, &out[i]); err != nil {
+			return nil, err
 		}
 		for j := range out[i].Models {
 			out[i].Models[j] = strings.TrimSpace(out[i].Models[j])
@@ -1261,6 +1256,41 @@ func normalizeGroupModelPricing(platform string, pricing []ChannelModelPricing) 
 		return nil, err
 	}
 	return out, nil
+}
+
+func normalizeGroupReferenceVideoPricing(platform string, pricing *ChannelModelPricing) error {
+	base, tiers := pricing.ReferenceVideoPricePerSecond, pricing.ReferenceVideoPricesPerSecond
+	if base == nil && len(tiers) == 0 {
+		return nil
+	}
+	if !supportsReferenceVideoPricing(platform) || pricing.BillingMode == BillingModeImage {
+		return infraerrors.BadRequest("REFERENCE_VIDEO_PRICE_UNSUPPORTED", "reference video pricing requires a video-capable group and a video model")
+	}
+	validPrice := func(price *float64) bool {
+		return price != nil && *price >= 0 && !math.IsNaN(*price) && !math.IsInf(*price, 0)
+	}
+	if base != nil && !validPrice(base) {
+		return infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_PRICE", "reference video price per second must be finite and non-negative")
+	}
+	if len(tiers) == 0 {
+		return nil
+	}
+	normalized := make(map[string]*float64, len(tiers))
+	for label, price := range tiers {
+		resolution, ok := lookupProviderVideoResolution(label)
+		if !ok {
+			return infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_RESOLUTION", fmt.Sprintf("unsupported reference video pricing resolution %q", label))
+		}
+		if _, exists := normalized[resolution]; exists {
+			return infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_RESOLUTION", fmt.Sprintf("duplicate reference video pricing resolution %q", resolution))
+		}
+		if !validPrice(price) {
+			return infraerrors.BadRequest("INVALID_REFERENCE_VIDEO_PRICE", fmt.Sprintf("reference video price for %s must be finite and non-negative", resolution))
+		}
+		normalized[resolution] = price
+	}
+	pricing.ReferenceVideoPricesPerSecond = normalized
+	return nil
 }
 
 func (s *adminServiceImpl) DeleteGroup(ctx context.Context, id int64) error {

@@ -285,13 +285,29 @@ func TestVideoAPIPassthroughLifecycleForAllPlatforms(t *testing.T) {
 	for _, platform := range []string{service.PlatformSeedance, service.PlatformWan, service.PlatformKling, service.PlatformSora} {
 		for _, mode := range []string{service.VideoAPIModePassthrough, service.VideoAPIModeCustom} {
 			t.Run(platform+"/"+mode, func(t *testing.T) {
-				testVideoAPIPassthroughLifecycle(t, platform, mode)
+				testVideoAPIPassthroughLifecycle(t, platform, mode, false, "", "", 0.04, 0.04)
 			})
 		}
 	}
 }
 
-func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
+func TestVideoReferencePricingPassthroughLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, resolution, resultResolution string
+		quotePrice, settledPrice           float64
+	}{
+		{"480p", "480p", "", 0.19, 0.19},
+		{"720p", "720p", "", 0.31, 0.31},
+		{"1080p", "1080p", "", 0.55, 0.55},
+		{"upstream-default", "", "720p", 0.55, 0.31},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testVideoAPIPassthroughLifecycle(t, service.PlatformKling, service.VideoAPIModeCustom, true, tc.resolution, tc.resultResolution, tc.quotePrice, tc.settledPrice)
+		})
+	}
+}
+
+func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string, tiered bool, resolution, resultResolution string, quotePrice, settledPrice float64) {
 	h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false, platform)
 	logs := &providerVideoUsageLogs{}
 	credentials := map[string]any{"api_key": "owner-key", "base_url": "https://video.example/v1", service.VideoAPIModeCredential: mode}
@@ -307,6 +323,9 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 		&service.DeferredService{}, nil, nil, service.NewModelPricingResolver(nil, billing), nil, nil, nil, nil)
 	ref := testReferenceVideoDataURL()
 	body := `{"model":"omni-1.2-flash","prompt":"waves","duration":"8s","reference_images":[{"url":"https://example.com/a.png","role":"first_frame"}],"reference_videos":[{"url":"` + ref + `"},"` + ref + `"],"aspect_ratio":"9:16","custom_options":{"camera":"orbit"}}`
+	if resolution != "" {
+		body = strings.TrimSuffix(body, "}") + `,"resolution":"` + resolution + `"}`
+	}
 	statusBody := `{"id":"task-1","status":"in_progress","progress":17,"media_id":"media-1"}`
 	upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
 		require.Equal(t, int64(1), id)
@@ -337,6 +356,10 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 			price, referencePrice = 0.9, 0
 		}
 		key.Group.ModelPricing = []service.ChannelModelPricing{{Platform: platform, Models: []string{"omni-1.2-flash"}, BillingMode: service.BillingModePerRequest, PerRequestPrice: &price, ReferenceVideoPricePerSecond: &referencePrice}}
+		if tiered && method == http.MethodPost {
+			low, middle, high := 0.19, 0.31, 0.55
+			key.Group.ModelPricing[0].ReferenceVideoPricesPerSecond = map[string]*float64{"480p": &low, "720p": &middle, "1080p": &high}
+		}
 		payload := ""
 		if method == http.MethodPost {
 			payload = body
@@ -351,8 +374,10 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 	h.ProviderVideos(c)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.EqualValues(t, 3500, gjson.Get(w.Body.String(), "reference_video_duration_ms").Int())
-	require.InDelta(t, 0.14, gjson.Get(w.Body.String(), "reference_video_cost_usd").Float(), 1e-12)
-	require.InDelta(t, 0.34, gjson.Get(w.Body.String(), "estimated_total_cost_usd").Float(), 1e-12)
+	require.InDelta(t, quotePrice, gjson.Get(w.Body.String(), "reference_video_price_per_second").Float(), 1e-12)
+	require.Equal(t, tiered && resolution == "", gjson.Get(w.Body.String(), "reference_video_price_is_upper_bound").Bool())
+	require.InDelta(t, 3.5*quotePrice, gjson.Get(w.Body.String(), "reference_video_cost_usd").Float(), 1e-12)
+	require.InDelta(t, 0.2+3.5*quotePrice, gjson.Get(w.Body.String(), "estimated_total_cost_usd").Float(), 1e-12)
 	require.Zero(t, upstream.calls)
 	require.Empty(t, bindings.pending)
 	c, w = contextFor(http.MethodPost, "", "")
@@ -366,6 +391,12 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 		require.Equal(t, platform+":passthrough:task-1", key)
 	}
 	require.Empty(t, logs.logs)
+	apiKey, _ := middleware.GetAPIKeyFromContext(c)
+	pending, err := h.loadVideoTaskBilling(c.Request.Context(), key, apiKey.UserID, apiKey.ID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.NotNil(t, pending.ReferenceVideoBilling)
+	require.InDelta(t, quotePrice, pending.ReferenceVideoBilling.PricePerSecond, 1e-12)
 	// The task retains its protocol and collection after an account edit.
 	credentials[service.VideoAPIModeCredential] = service.VideoAPIModeCustom
 	credentials[service.VideoAPIPathCredential] = "/v3/videos"
@@ -382,6 +413,9 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 	require.Equal(t, 404, w.Code)
 	require.Equal(t, before, upstream.calls)
 	statusBody = `{"id":"task-1","status":"completed","progress":100,"url":"https://cdn.example/video.mp4","output":[{"url":"https://cdn.example/video.mp4"}],"media_id":"media-1"}`
+	if resultResolution != "" {
+		statusBody = strings.TrimSuffix(statusBody, "}") + `,"resolution":"` + resultResolution + `"}`
+	}
 	for range 2 {
 		c, w = contextFor(http.MethodGet, id, "")
 		h.ProviderVideos(c)
@@ -390,11 +424,11 @@ func testVideoAPIPassthroughLifecycle(t *testing.T, platform, mode string) {
 		require.Equal(t, "https://cdn.example/video.mp4", gjson.Get(w.Body.String(), "output.0.url").String())
 	}
 	require.Len(t, logs.logs, 1)
-	require.InDelta(t, 0.34, logs.logs[0].ActualCost, 1e-12)
+	require.InDelta(t, 0.2+3.5*settledPrice, logs.logs[0].ActualCost, 1e-12)
 	require.NotNil(t, logs.logs[0].ReferenceVideoDurationMs)
 	require.EqualValues(t, 3500, *logs.logs[0].ReferenceVideoDurationMs)
 	require.NotNil(t, logs.logs[0].ReferenceVideoCost)
-	require.InDelta(t, 0.14, *logs.logs[0].ReferenceVideoCost, 1e-12)
+	require.InDelta(t, 3.5*settledPrice, *logs.logs[0].ReferenceVideoCost, 1e-12)
 	statusBody = `{"id":"task-1","status":"completed","progress":100,"url":"https://video.example` + upstreamPath + `/task-1/content"}`
 	c, w = contextFor(http.MethodGet, id, "/content")
 	c.Request.Header.Set("Range", "bytes=0-3")
