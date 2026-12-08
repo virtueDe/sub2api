@@ -13,6 +13,7 @@ import (
 type VideoReferenceBilling struct {
 	DurationMilliseconds int64               `json:"duration_ms"`
 	PricePerSecond       float64             `json:"price_per_second"`
+	ResolutionPending    bool                `json:"resolution_pending,omitempty"`
 	RateMultiplier       float64             `json:"rate_multiplier"`
 	TokenRateMultiplier  float64             `json:"token_rate_multiplier"`
 	Model                string              `json:"model"`
@@ -24,7 +25,7 @@ type VideoReferenceBilling struct {
 	LegacyGrokPrice      *VideoPriceConfig `json:"legacy_grok_price,omitempty"`
 }
 
-func (s *OpenAIGatewayService) VideoReferenceTariff(ctx context.Context, key *APIKey, publicModel, routingModel string, grok bool) *VideoReferenceBilling {
+func (s *OpenAIGatewayService) VideoReferenceTariff(ctx context.Context, key *APIKey, publicModel, routingModel string, grok bool, resolution string) *VideoReferenceBilling {
 	if key == nil || key.Group == nil || s.resolver == nil {
 		return nil
 	}
@@ -34,7 +35,7 @@ func (s *OpenAIGatewayService) VideoReferenceTariff(ctx context.Context, key *AP
 		model = routingModel
 		card = matchGroupModelPricing(key.Group, model)
 	}
-	if card == nil || card.ReferenceVideoPricePerSecond == nil {
+	if card == nil || (card.ReferenceVideoPricePerSecond == nil && len(card.ReferenceVideoPricesPerSecond) == 0) {
 		return nil
 	}
 	groupPricing := card.Clone()
@@ -51,8 +52,9 @@ func (s *OpenAIGatewayService) VideoReferenceTariff(ctx context.Context, key *AP
 		legacyGrokPrice = videoPriceConfigFromAPIKey(legacyKey)
 	}
 	tokenRate, _, videoRate := s.inflightEstimateDeps().rates(ctx, key)
-	return &VideoReferenceBilling{
-		PricePerSecond:      *card.ReferenceVideoPricePerSecond,
+	snapshot := &VideoReferenceBilling{
+		PricePerSecond:      referenceVideoPrice(card, resolution),
+		ResolutionPending:   strings.TrimSpace(resolution) == "" && len(card.ReferenceVideoPricesPerSecond) > 0,
 		RateMultiplier:      math.Max(0, videoRate),
 		TokenRateMultiplier: math.Max(0, tokenRate),
 		Model:               model,
@@ -62,6 +64,27 @@ func (s *OpenAIGatewayService) VideoReferenceTariff(ctx context.Context, key *AP
 		PricingAt:           time.Now(),
 		LongContextEnabled:  key.Group.LongContextPricingEnabled,
 	}
+	if snapshot.ResolutionPending {
+		// Account routing or upstream defaults can determine the final tier.
+		// Reserve enough for each configured possibility before submitting.
+		for _, price := range card.ReferenceVideoPricesPerSecond {
+			if price != nil {
+				snapshot.PricePerSecond = math.Max(snapshot.PricePerSecond, *price)
+			}
+		}
+	}
+	return snapshot
+}
+
+func referenceVideoPrice(card *ChannelModelPricing, resolution string) float64 {
+	normalized, _ := lookupProviderVideoResolution(resolution)
+	if price := card.ReferenceVideoPricesPerSecond[normalized]; price != nil {
+		return *price
+	}
+	if card.ReferenceVideoPricePerSecond != nil {
+		return *card.ReferenceVideoPricePerSecond
+	}
+	return 0
 }
 
 func (b *VideoReferenceBilling) ReferenceCost() (base, actual float64) {
@@ -128,7 +151,15 @@ func ApplyVideoReferenceBilling(result *OpenAIForwardResult, pending *GrokVideoP
 	if pending == nil || pending.ReferenceVideoBilling == nil {
 		return
 	}
-	result.ReferenceVideoBilling = pending.ReferenceVideoBilling
+	snapshot := pending.ReferenceVideoBilling
+	if snapshot.ResolutionPending {
+		resolved := *snapshot
+		resolved.PricePerSecond = referenceVideoPrice(&resolved.GroupPricing, firstNonEmpty(pending.VideoResolution, result.VideoResolution))
+		resolved.ResolutionPending = false
+		result.ReferenceVideoBilling = &resolved
+	} else {
+		result.ReferenceVideoBilling = snapshot
+	}
 	if result.VideoOutputDurationSeconds > 0 {
 		result.VideoDurationSeconds = result.VideoOutputDurationSeconds
 	}

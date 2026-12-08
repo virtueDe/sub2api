@@ -38,6 +38,7 @@ export interface PricingFormEntry {
   image_output_price: number | string | null
   per_request_price: number | string | null
   reference_video_price_per_second?: number | string | null
+  reference_video_prices_per_second?: Record<string, number | string>
   intervals: IntervalFormEntry[]
   time_pricing: TimePricingFormEntry
 }
@@ -179,6 +180,15 @@ export function toNullableNumber(val: number | string | null | undefined): numbe
   if (val === null || val === undefined || val === '') return null
   const num = Number(val)
   return isNaN(num) ? null : num
+}
+
+export function formReferenceVideoPricesToAPI(prices: PricingFormEntry['reference_video_prices_per_second']): Record<string, number> {
+  const result: Record<string, number> = {}
+  for (const [resolution, value] of Object.entries(prices ?? {})) {
+    const price = toNullableNumber(value)
+    if (price !== null) result[resolution] = price
+  }
+  return result
 }
 
 export function isValidPositiveMultiplier(val: number | string | null | undefined): boolean {

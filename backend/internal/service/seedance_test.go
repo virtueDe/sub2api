@@ -72,6 +72,24 @@ func TestSeedanceStatusAndDelete(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
 
+func TestSeedanceStatusSelectsReferencePriceFromReportedResolution(t *testing.T) {
+	body := `{"id":"task-1","status":"succeeded","resolution":"720p","usage":{"completion_tokens":120}}`
+	upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(body)}
+	svc := &OpenAIGatewayService{httpUpstream: upstream}
+	c, _ := grokMediaContentTestContext(http.MethodGet, "/api/v3/contents/generations/tasks/task-1", nil)
+	price := 0.31
+	c.Set(VideoPendingContextKey, &GrokVideoPendingBilling{ReferenceVideoBilling: &VideoReferenceBilling{
+		DurationMilliseconds: 3000, PricePerSecond: 0.55, RateMultiplier: 1, ResolutionPending: true,
+		GroupPricing: ChannelModelPricing{ReferenceVideoPricesPerSecond: map[string]*float64{"720p": &price}},
+	}})
+	result, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointStatus, "seedance:task-1", nil)
+	require.NoError(t, err)
+	require.Equal(t, "720p", result.VideoResolution)
+	require.NotNil(t, result.ReferenceVideoBilling)
+	_, cost := result.ReferenceVideoBilling.ReferenceCost()
+	require.InDelta(t, 0.93, cost, 1e-12)
+}
+
 func TestSeedanceSuccessWithoutTokenUsage(t *testing.T) {
 	for _, usage := range []string{`{}`, `{"completion_tokens":0}`, `{"total_tokens":120}`} {
 		upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"task-1","status":"succeeded","usage":` + usage + `}`)}

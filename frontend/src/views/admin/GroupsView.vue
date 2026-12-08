@@ -4398,6 +4398,7 @@ import {
   createDefaultTimePricingForm,
   formIntervalsToAPI,
   formReasoningEffortMultipliersToAPI,
+  formReferenceVideoPricesToAPI,
   mTokToPerToken,
   perTokenToMTok,
   toNullableNumber,
@@ -4511,6 +4512,7 @@ const groupPricingFromAPI = (
     image_output_price: perTokenToMTok(entry.image_output_price),
     per_request_price: entry.per_request_price,
     reference_video_price_per_second: entry.reference_video_price_per_second ?? null,
+    reference_video_prices_per_second: { ...entry.reference_video_prices_per_second },
     intervals: apiIntervalsToForm(entry.intervals || []),
     time_pricing: createDefaultTimePricingForm(),
   }));
@@ -4541,6 +4543,10 @@ const groupPricingToAPI = (
         supportsReferenceVideoPricing(platform) && entry.billing_mode !== "image"
           ? toNullableNumber(entry.reference_video_price_per_second ?? null)
           : null,
+      reference_video_prices_per_second:
+        supportsReferenceVideoPricing(platform) && entry.billing_mode !== "image"
+          ? formReferenceVideoPricesToAPI(entry.reference_video_prices_per_second)
+          : undefined,
       intervals:
         entry.billing_mode === "token"
           ? []

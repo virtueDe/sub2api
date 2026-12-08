@@ -106,13 +106,14 @@ type ChannelModelPricing struct {
 	ImageInputPrice            *float64           `json:"image_input_price"`
 	ImageOutputPrice           *float64           `json:"image_output_price"`
 	PerRequestPrice            *float64           `json:"per_request_price"`
-	// ReferenceVideoPricePerSecond is an optional group-model surcharge in USD/sec.
-	// A nil value preserves the legacy tariff. An explicit zero waives the surcharge.
-	ReferenceVideoPricePerSecond *float64            `json:"reference_video_price_per_second,omitempty"`
-	Intervals                    []PricingInterval   `json:"intervals"`
-	TimePricing                  *ChannelTimePricing `json:"time_pricing,omitempty"`
-	CreatedAt                    time.Time           `json:"created_at,omitempty"`
-	UpdatedAt                    time.Time           `json:"updated_at,omitempty"`
+	// Reference video surcharges in USD/sec, configured on group model pricing.
+	// A resolution-specific price overrides the default, including an explicit zero.
+	ReferenceVideoPricePerSecond  *float64            `json:"reference_video_price_per_second,omitempty"`
+	ReferenceVideoPricesPerSecond map[string]*float64 `json:"reference_video_prices_per_second,omitempty"`
+	Intervals                     []PricingInterval   `json:"intervals"`
+	TimePricing                   *ChannelTimePricing `json:"time_pricing,omitempty"`
+	CreatedAt                     time.Time           `json:"created_at,omitempty"`
+	UpdatedAt                     time.Time           `json:"updated_at,omitempty"`
 }
 
 // ChannelTimePricing 渠道模型定价的分时倍率配置。
@@ -219,6 +220,7 @@ func (p *ChannelModelPricing) GetTierByLabel(label string) *PricingInterval {
 func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	cp := p
 	cp.ReasoningEffortMultipliers = maps.Clone(p.ReasoningEffortMultipliers)
+	cp.ReferenceVideoPricesPerSecond = maps.Clone(p.ReferenceVideoPricesPerSecond)
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))
 		copy(cp.Models, p.Models)

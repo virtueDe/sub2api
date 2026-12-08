@@ -140,12 +140,15 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			originalVideoInput = service.ParseVideoTaskInput(contentType, body)
 		}
 	}
-	if !unifiedCreate && (endpoint == service.SeedanceEndpointCreate || endpoint.IsProviderVideoCreate()) {
+	nativeVideoCreate := !unifiedCreate && (endpoint == service.SeedanceEndpointCreate || endpoint.IsProviderVideoCreate())
+	var referenceResolution string
+	if nativeVideoCreate {
 		resolution, resolutionErr := service.RequestVideoResolution(c, endpoint, body, contentType)
 		if resolutionErr != nil {
 			h.errorResponse(c, 400, "invalid_request_error", resolutionErr.Error())
 			return
 		}
+		referenceResolution = resolution
 		c.Request = c.Request.WithContext(service.WithVideoRequestedResolution(c.Request.Context(), resolution))
 	}
 	parseTiming := imagetiming.Start(c.Request.Context(), "request_parse")
@@ -260,9 +263,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 		}
 	}
+	if !nativeVideoCreate {
+		referenceResolution = requestInfo.Resolution
+	}
 	if quoteOnly {
 		estimate := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
-		h.quoteVideoRequest(c, apiKey, endpoint, requestModel, estimate, body, contentType, unifiedCreate)
+		h.quoteVideoRequest(c, apiKey, endpoint, requestModel, referenceResolution, estimate, body, contentType, unifiedCreate)
 		return
 	}
 	if endpoint.IsGenerationRequest() {
@@ -307,7 +313,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	estimate := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
 	if isGrokVideoCreateEndpoint(endpoint) {
-		estimate.ReferenceVideoBilling = h.gatewayService.VideoReferenceTariff(c.Request.Context(), apiKey, clientRequestedModel(c, requestModel), requestModel, !endpoint.IsSeedance() && !endpoint.IsProviderVideoCreate())
+		estimate.ReferenceVideoBilling = h.gatewayService.VideoReferenceTariff(c.Request.Context(), apiKey, clientRequestedModel(c, requestModel), requestModel, !endpoint.IsSeedance() && !endpoint.IsProviderVideoCreate(), referenceResolution)
 		if estimate.ReferenceVideoBilling != nil {
 			body, contentType, err = h.gatewayService.MeasureVideoReferences(c.Request.Context(), estimate.ReferenceVideoBilling, body, contentType, unifiedCreate, false)
 			if err != nil {
@@ -516,7 +522,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				return
 			}
 		}
-		if !unifiedCreate && (endpoint == service.SeedanceEndpointCreate || endpoint.IsProviderVideoCreate()) {
+		if nativeVideoCreate {
 			if routeErr := service.ValidateSelectedVideoResolution(requestCtx, account, requestInfo, endpoint.IsSeedance()); routeErr != nil {
 				h.errorResponse(c, 400, "invalid_request_error", routeErr.Error())
 				return
