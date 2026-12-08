@@ -53,6 +53,8 @@ var platformList = []PlatformSpec{
 	{ID: PlatformWan, DisplayName: "Wan / DashScope", Gateway: PlatformGatewayOpenAI, Video: &VideoProviderSpec{BaseURL: "https://dashscope.aliyuncs.com/api/v1", Models: []string{"wan2.6-t2v", "wan2.6-i2v", "wan2.2-kf2v-flash"}}},
 	{ID: PlatformKling, DisplayName: "Kling", Gateway: PlatformGatewayOpenAI, Video: &VideoProviderSpec{BaseURL: "https://api.klingai.com/v1", Models: []string{"kling-v2-6", "kling-v2-5-turbo"}}},
 	{ID: PlatformSora, DisplayName: "Sora", Gateway: PlatformGatewayOpenAI, Video: &VideoProviderSpec{BaseURL: "https://api.openai.com/v1", Models: []string{"sora-2", "sora-2-pro"}}},
+	// Ollama Cloud 定价目录没有 ollama 条目，LiteLLMProvider 留空（不支持从定价目录同步模型）。
+	{ID: PlatformOllamaCloud, DisplayName: "Ollama Cloud", Gateway: PlatformGatewayOpenAI},
 }
 
 var platformIndex = func() map[string]int {

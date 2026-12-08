@@ -118,6 +118,7 @@ func ProvideGatewayHandler(
 	settingService *service.SettingService,
 	coordinator *securityaudit.Coordinator,
 	geminiCachedContentService *service.GeminiCachedContentService,
+	openAIHandler *OpenAIGatewayHandler,
 ) *GatewayHandler {
 	apiKeyService.AddAuthCacheInvalidationListener(gatewayService.InvalidateUserGroupRates)
 	apiKeyService.AddAuthCacheInvalidationListener(openAIGatewayService.InvalidateUserGroupRates)
@@ -126,6 +127,7 @@ func ProvideGatewayHandler(
 		errorPassthroughService, contentModerationService, userMsgQueueService, cfg, settingService)
 	h.securityAuditCoordinator = coordinator
 	h.geminiCachedContentService = geminiCachedContentService
+	h.openAIHandler = openAIHandler
 	return h
 }
 

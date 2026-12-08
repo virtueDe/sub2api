@@ -273,7 +273,7 @@ func TestGeminiSafetyErrorPreserves451(t *testing.T) {
 		account := &Account{ID: 1, Platform: PlatformGemini}
 		body := []byte(`{"error":{"code":451,"message":"prompt or image unsafe"}}`)
 		if chat {
-			require.Error(t, svc.writeGeminiChatCompletionsMappedError(c, account, 451, "", body))
+			require.Error(t, svc.writeGeminiOpenAIMappedError(c, geminiOpenAIProtocolChatCompletions, account, 451, "", body))
 		} else {
 			require.Error(t, svc.writeGeminiMappedError(c, account, 451, "", body))
 		}
