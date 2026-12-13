@@ -77,7 +77,7 @@ func geminiOutputItem(part gjson.Result, prefix string, extended bool) (map[stri
 		}
 		kind = strings.ToLower(strings.TrimSpace(kind))
 		inline := key == "inlineData" || key == "inline_data"
-		if !strings.HasPrefix(kind, "image/") && !(inline && kind == "") {
+		if !strings.HasPrefix(kind, "image/") && (!inline || kind != "") {
 			continue
 		}
 		item := map[string]string{}

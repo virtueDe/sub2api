@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -413,29 +412,28 @@ func detectedImageContentType(data []byte) string {
 	if strings.HasPrefix(ct, "image/") {
 		return ct
 	}
-	// net/http identifies SVG as XML or plain text. Only accept a real SVG
-	// root, never a substring of HTML or unrelated XML.
-	if ct == "text/xml" || ct == "text/plain" || ct == "application/xml" {
-		decoder := xml.NewDecoder(bytes.NewReader(data))
-		for {
-			token, err := decoder.Token()
-			if err != nil {
-				break
-			}
-			switch el := token.(type) {
-			case xml.StartElement:
-				if el.Name.Local == "svg" && (el.Name.Space == "" || el.Name.Space == "http://www.w3.org/2000/svg") {
-					return "image/svg+xml"
-				}
-				return ""
-			case xml.CharData:
-				if len(bytes.TrimSpace(el)) != 0 {
-					return ""
-				}
-			}
-		}
+	// Sniff only a bounded prefix. SVG files are served as attachments.
+	if (ct == "text/xml" || ct == "text/plain" || ct == "application/xml") && hasSVGRoot(data) {
+		return "image/svg+xml"
 	}
 	return ""
+}
+
+// hasSVGRoot checks the first tag after an optional UTF-8 BOM, XML declaration
+// and comments. It does not deserialize XML, expand entities or scan inside HTML.
+func hasSVGRoot(data []byte) bool {
+	header := bytes.TrimPrefix(data[:min(len(data), 8192)], []byte{0xef, 0xbb, 0xbf})
+	header = bytes.TrimSpace(header)
+	if bytes.HasPrefix(header, []byte("<?xml ")) {
+		_, header, _ = bytes.Cut(header, []byte("?>"))
+		header = bytes.TrimSpace(header)
+	}
+	for bytes.HasPrefix(header, []byte("<!--")) {
+		_, header, _ = bytes.Cut(header, []byte("-->"))
+		header = bytes.TrimSpace(header)
+	}
+	return len(header) > 4 && bytes.HasPrefix(header, []byte("<svg")) &&
+		strings.ContainsRune(" \t\r\n/>", rune(header[4])) && bytes.IndexByte(header, '>') >= 0
 }
 
 func extensionForContentType(ct string) string {

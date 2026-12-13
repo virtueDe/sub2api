@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -528,5 +529,21 @@ func TestImageDownloadTransportProxiedChecksResolvedHost(t *testing.T) {
 		require.Error(t, err, host)
 		require.Zero(t, directCalls.Load(), host)
 		require.Zero(t, proxiedCalls.Load(), "a proxied request must fail closed when the target is private or unresolvable: %s", host)
+	}
+}
+
+func TestImageResultUploaderSVGDetection(t *testing.T) {
+	for _, input := range []string{
+		`<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>`,
+		"<?xml version=\"1.0\"?>\n<!-- preview -->\n<svg/>",
+		"\xef\xbb\xbf<svg></svg>",
+	} {
+		require.Equal(t, "image/svg+xml", detectedImageContentType([]byte(input)), input)
+	}
+	for _, input := range []string{
+		`<html><svg/></html>`, `<svgscript/>`, `text<svg/>`, `<!--<svg/>`,
+		`<!DOCTYPE svg><svg/>`, `<svg`, strings.Repeat(" ", 8192) + `<svg/>`,
+	} {
+		require.Empty(t, detectedImageContentType([]byte(input)))
 	}
 }
