@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -411,11 +413,35 @@ func detectedImageContentType(data []byte) string {
 	if strings.HasPrefix(ct, "image/") {
 		return ct
 	}
+	// net/http identifies SVG as XML or plain text. Only accept a real SVG
+	// root, never a substring of HTML or unrelated XML.
+	if ct == "text/xml" || ct == "text/plain" || ct == "application/xml" {
+		decoder := xml.NewDecoder(bytes.NewReader(data))
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				break
+			}
+			switch el := token.(type) {
+			case xml.StartElement:
+				if el.Name.Local == "svg" && (el.Name.Space == "" || el.Name.Space == "http://www.w3.org/2000/svg") {
+					return "image/svg+xml"
+				}
+				return ""
+			case xml.CharData:
+				if len(bytes.TrimSpace(el)) != 0 {
+					return ""
+				}
+			}
+		}
+	}
 	return ""
 }
 
 func extensionForContentType(ct string) string {
 	switch {
+	case ct == "image/svg+xml":
+		return ".svg"
 	case strings.Contains(ct, "png"):
 		return ".png"
 	case strings.Contains(ct, "jpeg"), strings.Contains(ct, "jpg"):

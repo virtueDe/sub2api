@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -84,4 +85,41 @@ func isHTTPImageURL(raw string) bool {
 		return false
 	}
 	return strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")
+}
+
+// InlineGeminiImageInputs resolves remote references before moderation. The
+// exact same bytes are then used for every generateContent call. There is no
+// selected upstream account at this point, so never use an account proxy or
+// credentials. The shared downloader checks every redirect and the file type.
+func (s *OpenAIGatewayService) InlineGeminiImageInputs(ctx context.Context, req *OpenAIImagesRequest) error {
+	refs := make([]*string, 0, len(req.InputImageURLs)+2)
+	for i := range req.InputImageURLs {
+		refs = append(refs, &req.InputImageURLs[i])
+	}
+	refs = append(refs, &req.MaskImageURL, &req.MarkupImageURL)
+	for _, ref := range refs {
+		if !isHTTPImageURL(*ref) {
+			continue
+		}
+		downloadCtx, release := httputil.WithRequestBodyMemoryScope(ctx)
+		data, mimeType, err := s.fetchOpenAIImageURLBytes(downloadCtx, &Account{}, *ref)
+		if err != nil {
+			release()
+			if errors.Is(err, httputil.ErrRequestBodyMemoryBudget) {
+				return err
+			}
+			// A download error may include a signed URL.
+			return errors.New("cannot download reference image: use a permitted public image URL or a base64 image data URL")
+		}
+		if err := httputil.ReserveImageWorkingMemory(ctx, len(data), 10); err != nil {
+			release()
+			return err
+		}
+		*ref, err = (OpenAIImagesUpload{Data: data, ContentType: mimeType}).DataURL()
+		release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

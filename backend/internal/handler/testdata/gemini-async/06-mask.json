@@ -1,0 +1,42 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "<source-png-base64>"
+          },
+          "imageMetadata": {
+            "referenceType": "BASE_IMAGE"
+          }
+        },
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "<binary-mask-png-base64>"
+          },
+          "imageMetadata": {
+            "referenceType": "MASK"
+          }
+        },
+        {
+          "text": "将蒙版白色区域替换为紫色。"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "imageOutputOptions": {
+        "mimeType": "image/png"
+      }
+    }
+  }
+}

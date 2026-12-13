@@ -12,12 +12,12 @@ import (
 
 func TestBuildGeminiImageRequestPreservesMIMEParameters(t *testing.T) {
 	contentType := `image/png; name="a;base64,b"`
-	body, err := buildGeminiImageRequest(&service.OpenAIImagesRequest{
+	body, err := geminiImageContents(&service.OpenAIImagesRequest{
 		Prompt: "keep", Uploads: []service.OpenAIImagesUpload{{ContentType: contentType, Data: []byte("abc")}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, contentType, gjson.GetBytes(body, "contents.0.parts.1.inlineData.mimeType").String())
-	decoded, err := base64.StdEncoding.DecodeString(gjson.GetBytes(body, "contents.0.parts.1.inlineData.data").String())
+	require.Equal(t, contentType, gjson.GetBytes(body, "0.parts.1.inlineData.mimeType").String())
+	decoded, err := base64.StdEncoding.DecodeString(gjson.GetBytes(body, "0.parts.1.inlineData.data").String())
 	require.NoError(t, err)
 	require.Equal(t, []byte("abc"), decoded)
 }
@@ -35,7 +35,12 @@ func TestBuildGeminiImageRequestIgnoresUnsupportedOptions(t *testing.T) {
 			Data:        []byte("png"),
 		}},
 	}
-	body, err := buildGeminiImageRequest(req)
+	rawContents, err := geminiImageContents(req)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{"contents": rawContents}
+	prepared := geminiImageSubmission{model: req.Model}
+	require.NoError(t, prepared.configure(fields, req))
+	body, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,4 +122,9 @@ func TestGeminiImageItemsAcceptsCamelAndSnakeCase(t *testing.T) {
 	if len(items) != 2 || items[0]["b64_json"] != "aGk=" || items[1]["b64_json"] != "aGk=" {
 		t.Fatalf("unexpected image items: %#v", items)
 	}
+}
+
+func geminiImageItems(body []byte) ([]map[string]string, error) {
+	items, _, err := collectGeminiImageItems(body, "", false, 0)
+	return items, err
 }

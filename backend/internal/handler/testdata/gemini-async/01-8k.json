@@ -1,0 +1,27 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "生成三根香蕉"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "imageSize": "8K",
+      "aspectRatio": "1:1"
+    },
+    "thinkingConfig": {
+      "thinkingLevel": "MEDIUM",
+      "includeThoughts": false
+    }
+  }
+}

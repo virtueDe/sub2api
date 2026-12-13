@@ -16,6 +16,29 @@ The aliases are `/images/generations/async`, `/images/edits/async`, and `/images
 
 OpenAI, Gemini and Grok groups are supported. Requests use the same JSON or multipart payload as the corresponding synchronous endpoint. Streaming image requests are rejected because a polled task returns one final JSON result. For Gemini, unsupported optional fields from the OpenAI-compatible payload are ignored during native request conversion.
 
+## Gemini image requests
+
+Gemini groups accept both Images requests and native `generateContent` JSON with a top-level `model`. This includes `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-image-preview` and `gemini-3-pro-image-preview` when available to the key. The model and account must support the requested options.
+
+```json
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [{"role": "user", "parts": [{"text": "Draw three bananas."}]}],
+  "generationConfig": {
+    "responseModalities": ["TEXT", "IMAGE"],
+    "imageConfig": {"imageSize": "8K", "aspectRatio": "1:1"},
+    "thinkingConfig": {"thinkingLevel": "MEDIUM", "includeThoughts": false}
+  }
+}
+```
+
+- For full control use `contents`, including native roles, inline media, file references, masks and multi-turn signatures. Pass system instructions, tools, safety settings and generation options as on the native endpoint. Do not mix `contents` with `prompt` or Images fields. The final turn must contain user text or media.
+- Alternatively, send `prompt` with `generationConfig` or use `{"model":"gemini-nano-banana-3","prompt":"Draw three bananas.","size":"8k","aspect_ratio":"1:1"}`. Tier sizes map to `imageSize`. For Banana 3, `size` can also specify exact pixel dimensions without `aspect_ratio`. Earlier models retain the existing pixel-to-ratio conversion. For exact control use native `generationConfig.imageConfig`. Conflicting options fail before submission.
+- JSON `image` or `images` accepts image data URLs and permitted public image URLs. The gateway retrieves remote references under its public network and image size limits before submission. An inaccessible reference fails the request. For multipart edits use file fields `image` or `image[]` and optional `mask`. Pass `generationConfig` as a JSON form field. A pure-image `UPSCALE` request needs no prompt.
+- `n` requests one to four separate calls. `stream: true` is invalid. A successful submission returns 202. Check the final task status for upstream errors, including unsupported sizes. The gateway never retries at a lower resolution.
+- `result.data` contains final images in order. For native or extended requests `result.gemini` associates responses, visible text, citations and signatures with zero-based `data_index` values. Intermediate thought images are excluded. SVG files are served as attachments by managed storage. An explicitly requested, matching Cloud Storage URI is returned in `file_uri` only when media transfer is not mandatory. Cloud-only options require an authorized upstream.
+- [Request examples](../backend/internal/handler/testdata/gemini-async/README.md) include transparency, exact dimensions, editing, upscaling, SVG layers, search and multi-turn requests. Replace media placeholders and example bucket names before use.
+
 ## Enabling the feature (object storage)
 
 Asynchronous image tasks are **disabled by default** and gated on configured image storage. Select S3-compatible storage or a local directory. When the switch is off or the selected backend is incomplete, the async endpoints return `404` and never create a task or write to Redis. This keeps large `b64_json` results out of Redis.

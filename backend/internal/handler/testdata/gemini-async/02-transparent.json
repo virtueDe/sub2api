@@ -1,0 +1,13 @@
+{
+  "model": "gemini-nano-banana-3",
+  "prompt": "生成透明背景的香蕉图标",
+  "generationConfig": {
+    "imageConfig": {
+      "imageSize": "1K",
+      "background": "TRANSPARENT",
+      "imageOutputOptions": {
+        "mimeType": "image/png"
+      }
+    }
+  }
+}

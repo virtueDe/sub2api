@@ -1,0 +1,42 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "生成三根香蕉"
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "<source-png-base64>"
+          },
+          "thoughtSignature": "<original-signature>"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "将背景换成草地"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "imageSize": "4K"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "<source-png-base64>"
+          }
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "task": "UPSCALE",
+      "imageSize": "8K"
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "绘制可编辑的分层水果海报，文字、香蕉和背景分层。"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "task": "SVG_LAYERING",
+      "imageSize": "2K",
+      "aspectRatio": "3:4"
+    }
+  }
+}

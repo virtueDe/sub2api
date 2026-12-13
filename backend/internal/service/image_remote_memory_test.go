@@ -85,3 +85,18 @@ func TestContentModerationAsyncOwnsOnlyCopiedContent(t *testing.T) {
 	task.releaseMemory()
 	require.NoError(t, httputil.ReserveRequestBodyMemory(probe, 1024))
 }
+
+func TestGeminiReferenceDownload(t *testing.T) {
+	upstream := &httpUpstreamRecorder{resp: b64BackfillImageResponse(200, "application/octet-stream", b64BackfillPNGBytes)}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	req := &OpenAIImagesRequest{InputImageURLs: []string{"https://cdn.example.org/reference.png"}}
+	require.NoError(t, svc.InlineGeminiImageInputs(context.Background(), req))
+	require.Equal(t, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(b64BackfillPNGBytes), req.InputImageURLs[0])
+	require.Empty(t, upstream.lastReq.Header.Get("Authorization"))
+	require.Empty(t, upstream.lastProxyURL)
+	req.MaskImageURL = "https://127.0.0.1/private?signature=secret"
+	err := svc.InlineGeminiImageInputs(context.Background(), req)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
+	require.Len(t, upstream.requests, 1)
+}

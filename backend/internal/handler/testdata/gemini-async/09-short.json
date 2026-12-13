@@ -1,0 +1,6 @@
+{
+  "model": "gemini-nano-banana-3",
+  "prompt": "生成三根香蕉",
+  "size": "8k",
+  "aspect_ratio": "1:1"
+}

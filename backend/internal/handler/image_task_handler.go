@@ -132,6 +132,9 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		return
 	}
 
+	if prepared := submittedGeminiImage(c); prepared != nil {
+		body = prepared.body
+	}
 	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, h.tasks.ExecutionTimeout())
 	if err != nil {
 		if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
@@ -173,18 +176,27 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 		imageTaskJSONError(c, http.StatusInternalServerError, "api_error", "User context not found")
 		return false
 	}
+	protocol := service.ContentModerationProtocolOpenAIImages
 	model := ""
 	buildModerationBody := func(bool) []byte { return body }
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
 		model, buildModerationBody = parsed.Model, parsed.ModerationBodyWithImages
 	} else if platform == service.PlatformGemini {
-		if h.openAI.gatewayService != nil {
-			if parsed, err := h.openAI.gatewayService.ParseGeminiImagesRequest(c, body); err == nil {
-				model, buildModerationBody = parsed.Model, parsed.ModerationBodyWithImages
-			} else if middleware2.RejectRequestBodyMemoryOverload(c, err) {
-				return false
-			}
+		prepared := submittedGeminiImage(c)
+		if prepared == nil {
+			imageTaskJSONError(c, http.StatusServiceUnavailable, "api_error", "Gemini image request is unavailable")
+			return false
+		}
+		model = prepared.model
+		if prepared.native {
+			protocol = service.ContentModerationProtocolGemini
+			buildModerationBody = func(bool) []byte { return prepared.body }
+		} else {
+			buildModerationBody = prepared.compatAudit
+			// The background task only needs the compiled JSON. Do not retain
+			// the original multipart body through the audit method value.
+			prepared.compatAudit = nil
 		}
 	} else if h.openAI.gatewayService != nil {
 		parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
@@ -199,7 +211,7 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 	}
 	reqLog := requestLogger(c, "handler.async_image.security_audit",
 		zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", apiKey.ID), zap.String("model", model))
-	decision := h.openAI.checkSecurityAuditLazy(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, model, len(body), buildModerationBody, false)
+	decision := h.openAI.checkSecurityAuditLazy(c, reqLog, apiKey, subject, protocol, model, len(body), buildModerationBody, false)
 	if decision != nil && !decision.AllowNextStage {
 		h.openAI.openAISecurityAuditError(c, decision)
 		return false
@@ -245,16 +257,17 @@ func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, bod
 		return nil
 	}
 	if platform == service.PlatformGemini {
-		if h.openAI.gatewayService == nil {
-			return errors.New("image gateway is unavailable")
-		}
-		parsed, err := h.openAI.gatewayService.ParseGeminiImagesRequest(c, body)
+		prepared, err := prepareGeminiImage(c, h.openAI.gatewayService, body)
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(parsed.Prompt) == "" {
-			return errors.New("prompt is required")
+		if prepared.outputPrefix != "" {
+			key, _ := middleware2.GetAPIKeyFromContext(c)
+			if h.openAI.gatewayService.MediaResultTransferEnabled(c.Request.Context(), key) {
+				return errors.New("outputConfig.outputUriPrefix conflicts with required media transfer")
+			}
 		}
+		c.Set(geminiImageSubmissionKey, prepared)
 		return nil
 	}
 	parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
@@ -460,6 +473,10 @@ func newAsyncImageContext(c *gin.Context, body []byte, timeoutDuration time.Dura
 	}
 	request.ContentLength = int64(len(body))
 	request.URL.Path = strings.TrimSuffix(request.URL.Path, "/async")
+	if submittedGeminiImage(c) != nil {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Del("Content-Length")
+	}
 
 	taskCtx := c.Copy()
 	recorder := httptest.NewRecorder()

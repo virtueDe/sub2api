@@ -1,0 +1,38 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "画一张标注月球近期月相的示意图"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "imageSize": "2K"
+    },
+    "thinkingConfig": {
+      "thinkingLevel": "HIGH",
+      "includeThoughts": true
+    }
+  },
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "根据搜索结果生成科学插图。"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "googleSearch": {}
+    }
+  ]
+}

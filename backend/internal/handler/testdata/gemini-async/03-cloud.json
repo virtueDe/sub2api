@@ -1,0 +1,29 @@
+{
+  "model": "gemini-nano-banana-3",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "生成三根香蕉"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "responseModalities": [
+      "TEXT",
+      "IMAGE"
+    ],
+    "imageConfig": {
+      "imageSize": "1536x768",
+      "imageOutputOptions": {
+        "mimeType": "image/jpeg",
+        "compressionQuality": 90
+      }
+    }
+  },
+  "outputConfig": {
+    "outputUriPrefix": "gs://example-bucket/outputs/"
+  }
+}

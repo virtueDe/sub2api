@@ -91,12 +91,17 @@ func (s *S3ImageStorage) ValidateCachedURL(_ context.Context, imageURL string) b
 func (s *S3ImageStorage) Save(ctx context.Context, key, contentType string, data []byte) (string, error) {
 	phase := imagetiming.Start(ctx, "storage_put_object", zap.Int("body_bytes", len(data)))
 	finish := servertiming.ObserveDependency(ctx, "s3")
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+	input := &s3.PutObjectInput{
 		Bucket:      &s.bucket,
 		Key:         &key,
 		Body:        bytes.NewReader(data),
 		ContentType: &contentType,
-	})
+	}
+	if strings.EqualFold(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]), "image/svg+xml") {
+		disposition := "attachment"
+		input.ContentDisposition = &disposition
+	}
+	_, err := s.client.PutObject(ctx, input)
 	finish()
 	phase.End(err)
 	if err != nil {
