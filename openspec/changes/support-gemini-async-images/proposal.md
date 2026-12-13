@@ -26,4 +26,4 @@
 
 ## Non-goals
 
-不增加 Google Interactions、Batch 或流式接口。不改变已有分组能力、价格、数据库、CI 。8K 定价是单独决策。
+不增加 Google Interactions、Batch 或流式接口。不改变已有分组能力、价格、数据库和 CI。8K 定价是单独决策。
