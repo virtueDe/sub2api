@@ -23,6 +23,13 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 		_, err := integrationDB.Exec(query, uid)
 		require.NoError(t, err)
 	}
+	// The concurrent transactions commit to the shared integration database.
+	t.Cleanup(func() {
+		exec("DELETE FROM dedicated_line_transfers WHERE user_id=$1")
+		exec("DELETE FROM dedicated_lines WHERE user_id=$1")
+		_, err := integrationDB.Exec("DELETE FROM users WHERE id IN ($1, $2)", uid, admin)
+		require.NoError(t, err)
+	})
 	wallet := func(balance, frozen string) {
 		t.Helper()
 		var b, f string

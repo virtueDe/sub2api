@@ -97,7 +97,7 @@ func (r *dedicatedLineRepository) Due(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -253,7 +253,7 @@ func (r *dedicatedLineRepository) Pending(ctx context.Context) ([]service.LineTr
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := make([]service.LineTransfer, 0)
 	for rows.Next() {
 		var t service.LineTransfer

@@ -304,7 +304,7 @@ func (s *DedicatedLineService) query(ctx context.Context, l *DedicatedLine) (*Li
 	if err != nil {
 		return nil, errLineQuery
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return nil, errLineQuery
 	}
