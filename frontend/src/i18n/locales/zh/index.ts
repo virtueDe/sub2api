@@ -7,6 +7,7 @@ import channelMonitorV2 from './channelMonitorV2'
 import batchImage from './batchImage'
 import videoTasks from './videoTasks'
 import freezeReview from './freezeReview'
+import dedicatedLine from './dedicatedLine'
 import admin from './admin'
 import misc from './misc'
 
@@ -20,6 +21,7 @@ export default {
   ...batchImage,
   videoTasks,
   freezeReview,
+  dedicatedLine,
   admin,
   ...misc,
 }

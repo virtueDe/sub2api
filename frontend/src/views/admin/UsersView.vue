@@ -263,6 +263,9 @@
               {{ t('admin.users.bulkDelete.action', { count: selectedCount }) }}
             </button>
 
+            <button class="btn btn-secondary whitespace-nowrap" @click="showLineTransfers = true">
+              {{ t('dedicatedLine.queue') }}
+            </button>
             <!-- Create User Button (full width on mobile, auto width on desktop) -->
             <button @click="showCreateModal = true" class="btn btn-primary flex-1 whitespace-nowrap md:flex-initial">
               <Icon name="plus" size="md" class="mr-2 shrink-0" />
@@ -677,7 +680,7 @@
     <Teleport to="body">
       <div
         v-if="activeMenuId !== null && menuPosition"
-        class="action-menu-content fixed z-[9999] w-48 overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
+        class="action-menu-content fixed z-[9999] max-h-[calc(100vh-16px)] w-48 overflow-y-auto rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800 dark:ring-white/10"
         :style="{ top: menuPosition.top + 'px', left: menuPosition.left + 'px' }"
       >
         <div class="py-1">
@@ -732,6 +735,13 @@
                 {{ t('admin.users.platformQuota.menuItem') }}
               </button>
 
+              <button
+                @click="lineUser = user; closeActionMenu()"
+                class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+              >
+                <Icon name="key" size="sm" class="text-gray-400" />
+                {{ t('dedicatedLine.config') }}
+              </button>
               <!-- Balance History -->
               <button
                 @click="handleBalanceHistory(user); closeActionMenu()"
@@ -776,6 +786,8 @@
       @close="showBulkEditModal = false"
       @success="handleBulkLimitsSuccess"
     />
+    <DedicatedLineModal v-if="lineUser" :key="lineUser.id" :user="lineUser" @close="lineUser = null" />
+    <DedicatedLineTransfers v-if="showLineTransfers" @close="showLineTransfers = false" @changed="loadUsers" />
     <UserPlatformQuotaModal
       :show="showPlatformQuotaModal"
       :user="platformQuotaUser"
@@ -825,6 +837,8 @@ import UserCreateModal from '@/components/admin/user/UserCreateModal.vue'
 import UserEditModal from '@/components/admin/user/UserEditModal.vue'
 import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
 import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaModal.vue'
+import DedicatedLineModal from '@/components/admin/user/DedicatedLineModal.vue'
+import DedicatedLineTransfers from '@/components/admin/user/DedicatedLineTransfers.vue'
 import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
 import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
 import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
@@ -1312,6 +1326,8 @@ const bulkDeleting = ref(false)
 const showApiKeysModal = ref(false)
 const showAttributesModal = ref(false)
 const showPlatformQuotaModal = ref(false)
+const lineUser = ref<AdminUser | null>(null)
+const showLineTransfers = ref(false)
 const editingUser = ref<AdminUser | null>(null)
 const deletingUser = ref<AdminUser | null>(null)
 const viewingUser = ref<AdminUser | null>(null)
@@ -1429,7 +1445,7 @@ const openActionMenu = (user: AdminUser, e: MouseEvent) => {
 
     const rect = target.getBoundingClientRect()
     const menuWidth = 200
-    const menuHeight = 240
+    const menuHeight = Math.min(330, window.innerHeight - 16)
     const padding = 8
     const viewportWidth = window.innerWidth
     const viewportHeight = window.innerHeight

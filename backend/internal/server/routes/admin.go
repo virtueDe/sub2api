@@ -42,6 +42,14 @@ func RegisterAdminRoutes(
 		// 用户管理
 		registerUserManagementRoutes(admin, h)
 
+		lines := admin.Group("/dedicated-lines", h.DedicatedLine.RequireAdmin)
+		lines.GET("/users/:id", h.DedicatedLine.Admin)
+		lines.POST("/users/:id/test", h.DedicatedLine.Configure)
+		lines.PUT("/users/:id", h.DedicatedLine.Configure)
+		lines.POST("/users/:id/disable", h.DedicatedLine.Disable)
+		lines.GET("/transfers", h.DedicatedLine.Pending)
+		lines.POST("/transfers/:id", h.DedicatedLine.Resolve)
+
 		// 分组管理
 		registerGroupRoutes(admin, h)
 

@@ -13,7 +13,7 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => ({ customMenuItems: [] }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ meta: {}, params: {} }) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => (({ 'common.imageHeldBalance': '生图暂扣金额', 'common.availableBalance': '可用余额', 'common.totalBalance': '总余额' } as Record<string, string>)[key] || key) }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => (({ 'common.frozenBalance': '冻结金额', 'common.availableBalance': '可用余额', 'common.totalBalance': '总余额' } as Record<string, string>)[key] || key) }) }))
 vi.mock('@/router/title', () => ({ resolveRouteMetaKeys: () => ({}) }))
 vi.mock('@/utils/featureFlags', () => ({ FeatureFlags: {}, isFeatureFlagEnabled: () => false, resolveFeatureFlag: () => false }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: vi.fn() }) }))
@@ -35,7 +35,7 @@ describe('image reservation balance display', () => {
 
   it('shows available and held balances without subtracting the hold twice', async () => {
     const w = mountHeader()
-    expect(w.text()).toContain('生图暂扣金额')
+    expect(w.text()).toContain('冻结金额')
     expect(w.text()).toContain('$8.00')
     expect(w.text()).toContain('$2.00')
     expect(w.text()).toContain('$10.00')
@@ -52,7 +52,7 @@ describe('image reservation balance display', () => {
     const w = mountHeader()
     expect(w.text()).toContain('$0.00007813')
     await w.get('button[aria-label="common.userMenu"]').trigger('click')
-    expect(w.get('.sm\\:hidden').text()).toContain('生图暂扣金额 $0.00007813')
+    expect(w.get('.sm\\:hidden').text()).toContain('冻结金额 $0.00007813')
     w.unmount()
   })
 

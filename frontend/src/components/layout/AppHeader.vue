@@ -99,7 +99,7 @@
               <span class="text-gray-500 dark:text-dark-400">{{ balanceFrozenText }}</span>
               <span class="font-medium text-amber-700 dark:text-amber-200">{{ formatHeldMoney(frozenBalance) }}</span>
             </div>
-            <p class="mt-1 text-gray-400 dark:text-dark-500">{{ t('common.imageHoldHint') }}</p>
+            <p class="mt-1 text-gray-400 dark:text-dark-500">{{ t('common.frozenHint') }}</p>
             <div class="mt-2 border-t border-gray-100 pt-2 dark:border-dark-700">
               <div class="flex items-center justify-between">
                 <span class="text-gray-500 dark:text-dark-400">{{ balanceTotalText }}</span>
@@ -307,7 +307,7 @@ const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
 const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
 const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
-const balanceFrozenText = computed(() => t('common.imageHeldBalance'))
+const balanceFrozenText = computed(() => t('common.frozenBalance'))
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeldMoney(frozenBalance.value)}`)
 

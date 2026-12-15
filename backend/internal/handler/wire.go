@@ -248,6 +248,7 @@ func ProvideAdminUsageHandler(
 func ProvideHandlers(
 	authHandler *AuthHandler,
 	userHandler *UserHandler,
+	dedicatedLine *DedicatedLineHandler,
 	mcpOAuthHandler *MCPOAuthHandler,
 	apiKeyHandler *APIKeyHandler,
 	usageHandler *UsageHandler,
@@ -275,6 +276,7 @@ func ProvideHandlers(
 	return &Handlers{
 		Auth:             authHandler,
 		User:             userHandler,
+		DedicatedLine:    dedicatedLine,
 		MCPOAuth:         mcpOAuthHandler,
 		APIKey:           apiKeyHandler,
 		Usage:            usageHandler,
@@ -304,6 +306,7 @@ var ProviderSet = wire.NewSet(
 	// Top-level handlers
 	NewAuthHandler,
 	ProvideUserHandlerWithCheckIn,
+	NewDedicatedLineHandler,
 	NewMCPOAuthHandler,
 	NewAPIKeyHandler,
 	ProvideUsageHandlerWithDailyTokenRanking,
