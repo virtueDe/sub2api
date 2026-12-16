@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 
 	apperrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 )
 
 const DedicatedLineUnitsPerDollar = 500000
@@ -26,7 +29,7 @@ var (
 	ErrLinePending     = apperrors.Conflict("LINE_PENDING", "存在待处理的专线转移申请，请先处理")
 	ErrLineDuplicate   = apperrors.Conflict("LINE_DUPLICATE", "此 Key 已绑定其他用户")
 	errLineQuery       = apperrors.ServiceUnavailable("LINE_QUERY_FAILED", "专线查询失败，请检查地址、Key 和额度接口")
-	errLineConfig      = apperrors.BadRequest("LINE_INVALID", "请检查专线名称、HTTPS 地址、Key、模型及单价")
+	errLineConfig      = apperrors.BadRequest("LINE_INVALID", "请检查专线名称、HTTPS 地址、Key、额度接口和单价")
 )
 
 type DedicatedLineRepository interface {
@@ -39,6 +42,9 @@ type DedicatedLineRepository interface {
 	ClaimAlert(context.Context, *DedicatedLine) (bool, error)
 	MarkAlerted(context.Context, *DedicatedLine) error
 	Freeze(context.Context, int64, int64, decimal.Decimal) error
+	DueTransferNotifications(context.Context) ([]LineTransfer, error)
+	ClaimTransferNotification(context.Context, int64) (bool, error)
+	MarkTransferNotified(context.Context, int64) error
 	Resolve(context.Context, int64, int64, bool) (int64, error)
 	Pending(context.Context) ([]LineTransfer, error)
 }
@@ -46,7 +52,6 @@ type DedicatedLineRepository interface {
 type LineSettings struct {
 	Name     string          `json:"name"`
 	Endpoint string          `json:"endpoint"`
-	Model    string          `json:"model"`
 	Cost     decimal.Decimal `json:"cost_price"`
 	Sale     decimal.Decimal `json:"sale_price"`
 	Revision int64           `json:"revision"`
@@ -145,20 +150,21 @@ func (l *DedicatedLine) userView() *LineUserView {
 }
 
 type DedicatedLineService struct {
-	repo      DedicatedLineRepository
-	crypt     SecretEncryptor
-	users     *UserService
-	sendEmail func(context.Context, string, string, string) error
-	client    *http.Client
-	cancel    context.CancelFunc
-	done      chan struct{}
+	repo               DedicatedLineRepository
+	crypt              SecretEncryptor
+	users              *UserService
+	sendEmail          func(context.Context, string, string, string) error
+	client             *http.Client
+	cancel             context.CancelFunc
+	done               chan struct{}
+	transferNotifyWake chan struct{}
 }
 
 func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncryptor, users *UserService, email *EmailService) *DedicatedLineService {
 	client := newSSRFSafeHTTPClient(8 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &DedicatedLineService{repo: repo, crypt: crypt, users: users, sendEmail: email.SendEmail, client: client, cancel: cancel, done: make(chan struct{})}
+	s := &DedicatedLineService{repo: repo, crypt: crypt, users: users, sendEmail: email.SendEmail, client: client, cancel: cancel, done: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1)}
 	go s.run(ctx)
 	return s
 }
@@ -197,12 +203,11 @@ func lineEndpoint(raw string) (string, error) {
 
 func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in LineInput, save bool) (*LinePreview, error) {
 	in.Name = strings.TrimSpace(in.Name)
-	in.Model = strings.TrimSpace(in.Model)
 	in.Key = strings.TrimSpace(in.Key)
 	priceOK := func(p decimal.Decimal) bool {
 		return p.IsPositive() && p.Exponent() >= -8 && p.Exponent() <= 11 && p.LessThan(decimal.New(1, 12))
 	}
-	if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || in.Model == "" || utf8.RuneCountInString(in.Model) > 128 || !priceOK(in.Cost) || !priceOK(in.Sale) || len(in.Endpoint) > 1024 {
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || !priceOK(in.Cost) || !priceOK(in.Sale) || len(in.Endpoint) > 1024 {
 		return nil, errLineConfig
 	}
 	ep, err := lineEndpoint(in.Endpoint)
@@ -261,8 +266,10 @@ func isASCIIKey(key string) bool {
 // The provider also returns data.user_quota. Intentionally do not decode it.
 func decodeLineQuota(r io.Reader) (*LineQuota, error) {
 	var result struct {
-		Success bool `json:"success"`
+		Success *bool `json:"success"`
+		Code    *bool `json:"code"`
 		Data    struct {
+			Object    string `json:"object"`
 			Granted   *int64 `json:"total_granted"`
 			Used      *int64 `json:"total_used"`
 			Available *int64 `json:"total_available"`
@@ -270,7 +277,14 @@ func decodeLineQuota(r io.Reader) (*LineQuota, error) {
 		} `json:"data"`
 	}
 	data, err := io.ReadAll(io.LimitReader(r, 65537))
-	if err != nil || len(data) > 65536 || json.Unmarshal(data, &result) != nil || !result.Success {
+	if err != nil || len(data) > 65536 || json.Unmarshal(data, &result) != nil {
+		return nil, errLineQuery
+	}
+	validEnvelope := result.Success != nil && *result.Success
+	if result.Success == nil {
+		validEnvelope = result.Code != nil && *result.Code && result.Data.Object == "token_usage"
+	}
+	if !validEnvelope {
 		return nil, errLineQuery
 	}
 	d := result.Data
@@ -349,7 +363,69 @@ func (s *DedicatedLineService) Transfer(ctx context.Context, userID, revision in
 		return err
 	}
 	s.invalidate(ctx, userID)
+	select {
+	case s.transferNotifyWake <- struct{}{}:
+	default:
+	}
 	return nil
+}
+
+func (s *DedicatedLineService) notifyTransferRequest(ctx context.Context, transfer *LineTransfer) error {
+	if transfer == nil {
+		return nil
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	claimed, err := s.repo.ClaimTransferNotification(notifyCtx, transfer.ID)
+	if err != nil || !claimed {
+		return err
+	}
+	admin, err := s.users.GetFirstAdmin(notifyCtx)
+	if err != nil {
+		return err
+	}
+	if admin == nil || strings.TrimSpace(admin.Email) == "" {
+		return errors.New("no administrator email is configured")
+	}
+	creditUSD := decimal.NewFromInt(transfer.CostUnits).
+		DivRound(decimal.NewFromInt(DedicatedLineUnitsPerDollar), 2).StringFixed(2)
+	body := fmt.Sprintf(
+		"<p>用户 %s（ID %d）提交了专线余额转移申请 #%d。</p>"+
+			"<p>站内冻结金额：$%s USD</p>"+
+			"<p>应加专线额度：约 $%s USD（原始额度 %d）</p>"+
+			"<p>请先在专线服务后台完成加款，再到用户管理的「专线转移申请」中确认。</p>",
+		html.EscapeString(transfer.Email), transfer.UserID, transfer.ID,
+		transfer.Amount.StringFixed(2), creditUSD, transfer.CostUnits,
+	)
+	if err = s.sendEmail(notifyCtx, admin.Email, "专线余额转移申请待处理", body); err != nil {
+		return err
+	}
+	return s.repo.MarkTransferNotified(notifyCtx, transfer.ID)
+}
+
+func (s *DedicatedLineService) processTransferNotifications(ctx context.Context) {
+	transfers, err := s.repo.DueTransferNotifications(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("list pending dedicated line transfer notifications", "error", err)
+		}
+		return
+	}
+	var batch errgroup.Group
+	batch.SetLimit(4)
+	for _, transfer := range transfers {
+		if ctx.Err() != nil {
+			break
+		}
+		transfer := transfer
+		batch.Go(func() error {
+			if err := s.notifyTransferRequest(ctx, &transfer); err != nil && ctx.Err() == nil {
+				slog.Warn("dedicated line transfer notification failed", "transfer_id", transfer.ID, "user_id", transfer.UserID, "error", err)
+			}
+			return nil
+		})
+	}
+	_ = batch.Wait()
 }
 
 func (s *DedicatedLineService) Pending(ctx context.Context) ([]LineTransfer, error) {

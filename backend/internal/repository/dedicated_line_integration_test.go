@@ -66,7 +66,7 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	amount := decimal.RequireFromString("12.34567891")
 	require.ErrorIs(t, r.Freeze(ctx, uid, 1, amount), service.ErrLineChanged)
 	l := &service.DedicatedLine{UserID: uid, KeyDigest: uuid.NewString(), KeyTail: "test", EncryptedKey: "test",
-		LineSettings: service.LineSettings{Name: "test", Endpoint: "https://example.com/api/usage/token/", Model: "a", Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)},
+		LineSettings: service.LineSettings{Name: "test", Endpoint: "https://example.com/api/usage/token/", Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)},
 		Quota:        service.LineQuota{Granted: 5000000, Available: 5000000}}
 	require.NoError(t, r.Save(ctx, l))
 	l = get()
@@ -79,6 +79,8 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	wallet("0.00000000", "14.34567891")
 	l = get()
 	require.Equal(t, "pending", l.Latest.Status)
+	created := l.Latest
+	require.NotNil(t, created)
 	require.ErrorIs(t, r.Disable(ctx, uid, l.Revision), service.ErrLineChanged)
 	require.ErrorIs(t, r.Save(ctx, l), service.ErrLineChanged)
 	pending, err := r.Pending(ctx)
@@ -92,6 +94,21 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 		}
 	}
 	require.True(t, found)
+	notifications, err := r.DueTransferNotifications(ctx)
+	require.NoError(t, err)
+	notifications = transfersForUser(notifications, uid)
+	require.Len(t, notifications, 1)
+	require.Equal(t, created.ID, notifications[0].ID)
+	claimed, err := r.ClaimTransferNotification(ctx, created.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	claimed, err = r.ClaimTransferNotification(ctx, created.ID)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	require.NoError(t, r.MarkTransferNotified(ctx, created.ID))
+	notifications, err = r.DueTransferNotifications(ctx)
+	require.NoError(t, err)
+	require.Empty(t, transfersForUser(notifications, uid))
 	exec("UPDATE users SET balance=3 WHERE id=$1")
 	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)), service.ErrLinePending)
 	compete(func() error { _, e := r.Resolve(ctx, l.Latest.ID, admin, true); return e })
@@ -99,6 +116,14 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	l = get()
 	require.Equal(t, "completed", l.Latest.Status)
 	require.NoError(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)))
+	l = get()
+	second := l.Latest
+	require.NotNil(t, second)
+	notifications, err = r.DueTransferNotifications(ctx)
+	require.NoError(t, err)
+	notifications = transfersForUser(notifications, uid)
+	require.Len(t, notifications, 1)
+	require.Equal(t, second.ID, notifications[0].ID)
 	l = get()
 	_, err = r.Resolve(ctx, l.Latest.ID, admin, false)
 	require.NoError(t, err)
@@ -109,7 +134,7 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	ids, err := r.Due(ctx)
 	require.NoError(t, err)
 	require.Contains(t, ids, uid)
-	claimed, err := r.ClaimCheck(ctx, l)
+	claimed, err = r.ClaimCheck(ctx, l)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	claimed, err = r.ClaimCheck(ctx, l)
@@ -155,4 +180,14 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	l = get()
 	require.False(t, l.Enabled)
 	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)), service.ErrLineChanged)
+}
+
+func transfersForUser(transfers []service.LineTransfer, userID int64) []service.LineTransfer {
+	filtered := make([]service.LineTransfer, 0, len(transfers))
+	for _, transfer := range transfers {
+		if transfer.UserID == userID {
+			filtered = append(filtered, transfer)
+		}
+	}
+	return filtered
 }

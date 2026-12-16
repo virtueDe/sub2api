@@ -17,7 +17,8 @@
           </div>
           <div class="space-y-1 text-left sm:text-right">
             <p>{{ t('dedicatedLine.frozen') }} <b>{{ lineMoney(row.amount) }}</b></p>
-            <p class="text-primary-700 dark:text-primary-300">{{ t('dedicatedLine.credit') }} <b>{{ row.cost_units }}</b></p>
+            <p class="text-primary-700 dark:text-primary-300">{{ t('dedicatedLine.credit') }} <b>{{ lineCreditUSD(row.cost_units) }} USD</b></p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('dedicatedLine.rawUnits', { units: lineUnits(row.cost_units) }) }}</p>
           </div>
         </div>
         <div class="mt-3 flex flex-wrap justify-end gap-2">
@@ -29,14 +30,15 @@
   </BaseDialog>
   <ConfirmDialog v-if="selected" show :title="t(action === 'complete' ? 'dedicatedLine.complete' : 'dedicatedLine.refund')"
     :message="t(action === 'complete' ? 'dedicatedLine.confirmComplete' : 'dedicatedLine.confirmReturn', {
-      id: selected.id, email: selected.email, tail: selected.key_tail, units: selected.cost_units, amount: lineMoney(selected.amount)
+      id: selected.id, email: selected.email, tail: selected.key_tail,
+      units: lineUnits(selected.cost_units), creditUSD: lineCreditUSD(selected.cost_units), amount: lineMoney(selected.amount)
     })" :danger="true" @cancel="selected = null" @confirm="resolve" />
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { dedicatedLineAPI, lineMoney, type PendingLineTransfer } from '@/api/dedicatedLine'
+import { dedicatedLineAPI, lineCreditUSD, lineMoney, lineUnits, type PendingLineTransfer } from '@/api/dedicatedLine'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useAppStore } from '@/stores/app'

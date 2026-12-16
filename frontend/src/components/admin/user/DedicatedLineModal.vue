@@ -11,15 +11,13 @@
       <template v-else>
         <p v-if="config?.pending" class="rounded-lg bg-amber-50 p-3 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('dedicatedLine.locked') }}</p>
         <fieldset class="grid grid-cols-1 gap-4 sm:grid-cols-2" :disabled="busy || config?.pending">
-          <label class="space-y-1">{{ t('dedicatedLine.name') }}
+          <label class="space-y-1 sm:col-span-2">{{ t('dedicatedLine.name') }}
             <input v-model.trim="draft.name" class="input" maxlength="80" />
-          </label>
-          <label class="space-y-1">{{ t('dedicatedLine.model') }}
-            <input v-model.trim="draft.model" class="input" maxlength="128" />
           </label>
           <label class="space-y-1 sm:col-span-2">{{ t('dedicatedLine.endpoint') }}
             <input v-model.trim="draft.endpoint" class="input" type="url" placeholder="https://line.example.com" autocomplete="off" />
           </label>
+          <p class="-mt-3 text-xs leading-5 text-gray-500 dark:text-gray-400 sm:col-span-2">{{ t('dedicatedLine.testDescription') }}</p>
           <label class="space-y-1 sm:col-span-2">{{ t('dedicatedLine.key') }}
             <input v-model.trim="draft.key" class="input" type="password" autocomplete="new-password"
               :placeholder="config ? t('dedicatedLine.keepKey', { tail: config.key_tail }) : ''" />
@@ -66,12 +64,12 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const config = ref<LineConfig | null>(null)
-const draft = reactive<LineDraft>({ name: t('dedicatedLine.defaultName'), endpoint: '', key: '', model: '', cost_price: '', sale_price: '', revision: 0 })
+const draft = reactive<LineDraft>({ name: t('dedicatedLine.defaultName'), endpoint: '', key: '', cost_price: '', sale_price: '', revision: 0 })
 const preview = ref<LinePreview | null>(null)
 const error = ref('')
 const loaded = ref(false)
 const busy = ref(false)
-const valid = computed(() => loaded.value && !config.value?.pending && draft.name && draft.model && draft.endpoint &&
+const valid = computed(() => loaded.value && !config.value?.pending && draft.name && draft.endpoint &&
   (draft.key || config.value?.key_tail) && Number(draft.cost_price) > 0 && Number(draft.sale_price) > 0)
 
 watch(draft, () => {
@@ -90,8 +88,8 @@ onMounted(async () => {
     const data = await dedicatedLineAPI.config(props.user.id)
     config.value = data
     if (data) {
-      const { name, model, cost_price, sale_price, endpoint, revision } = data
-      Object.assign(draft, { name, model, cost_price, sale_price, endpoint, revision })
+      const { name, cost_price, sale_price, endpoint, revision } = data
+      Object.assign(draft, { name, cost_price, sale_price, endpoint, revision })
     }
     loaded.value = true
   } catch {

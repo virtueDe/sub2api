@@ -3,7 +3,6 @@ import { apiClient } from './client'
 interface LineFields {
   name: string
   endpoint: string
-  model: string
   cost_price: string
   sale_price: string
   revision: number
@@ -92,4 +91,14 @@ export const dedicatedLineAPI = {
 export function lineMoney(value: string) {
   const [integer, fraction = ''] = value.split('.')
   return '$' + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + fraction.padEnd(2, '0')
+}
+
+export function lineCreditUSD(units: string) {
+  const cents = (BigInt(units) * 100n + 250000n) / 500000n
+  const amount = `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`
+  return lineMoney(amount)
+}
+
+export function lineUnits(units: string) {
+  return units.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }

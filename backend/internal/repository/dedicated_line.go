@@ -19,14 +19,14 @@ func NewDedicatedLineRepository(db *sql.DB) service.DedicatedLineRepository {
 func (r *dedicatedLineRepository) Get(ctx context.Context, userID int64) (*service.DedicatedLine, error) {
 	l := &service.DedicatedLine{UserID: userID}
 	var t service.LineTransfer
-	err := r.db.QueryRowContext(ctx, `SELECT l.id,l.name,l.endpoint,l.encrypted_key,l.key_digest,l.key_tail,l.model,
+	err := r.db.QueryRowContext(ctx, `SELECT l.id,l.name,l.endpoint,l.encrypted_key,l.key_digest,l.key_tail,
  l.cost_price,l.sale_price,l.revision,l.enabled,l.checked_at,l.query_failed,l.exhausted_at,
  COALESCE(l.granted,0),COALESCE(l.used,0),COALESCE(l.available,0),l.unlimited,u.balance,
  COALESCE(t.id,0),COALESCE(t.status,''),COALESCE(t.amount,0),COALESCE(t.created_at,l.updated_at),t.processed_at
  FROM dedicated_lines l JOIN users u ON u.id=l.user_id AND u.deleted_at IS NULL
  LEFT JOIN LATERAL (SELECT id,status,amount,created_at,processed_at FROM dedicated_line_transfers
  WHERE line_id=l.id ORDER BY id DESC LIMIT 1) t ON TRUE
- WHERE l.user_id=$1`, userID).Scan(&l.ID, &l.Name, &l.Endpoint, &l.EncryptedKey, &l.KeyDigest, &l.KeyTail, &l.Model,
+	WHERE l.user_id=$1`, userID).Scan(&l.ID, &l.Name, &l.Endpoint, &l.EncryptedKey, &l.KeyDigest, &l.KeyTail,
 		&l.Cost, &l.Sale, &l.Revision, &l.Enabled, &l.CheckedAt, &l.Failed, &l.ExhaustedAt,
 		&l.Quota.Granted, &l.Quota.Used, &l.Quota.Available, &l.Quota.Unlimited, &l.Balance,
 		&t.ID, &t.Status, &t.Amount, &t.CreatedAt, &t.ProcessedAt)
@@ -58,23 +58,23 @@ func lineAffected(result sql.Result, err error) error {
 
 func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.DedicatedLine) error {
 	q := l.Quota
-	args := []any{l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Model, l.Cost, l.Sale, q.Granted, q.Used, q.Available, q.Unlimited}
+	args := []any{l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale, q.Granted, q.Used, q.Available, q.Unlimited}
 	var result sql.Result
 	var err error
 	if l.Revision == 0 {
 		result, err = r.db.ExecContext(ctx, `INSERT INTO dedicated_lines
   (user_id,name,endpoint,encrypted_key,key_digest,key_tail,model,cost_price,sale_price,granted,used,available,unlimited,checked_at,attempted_at,exhausted_at)
-  SELECT id,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW(),NOW(),CASE WHEN $12::bigint=0 AND NOT $13::boolean THEN NOW() END
+  SELECT id,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,NOW(),NOW(),CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN NOW() END
   FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT (user_id) DO NOTHING`, args...)
 	} else {
 		result, err = r.db.ExecContext(ctx, `UPDATE dedicated_lines SET
-  name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,model=$7,cost_price=$8,sale_price=$9,
-  granted=$10,used=$11,available=$12,unlimited=$13,enabled=true,revision=revision+1,
+  name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,cost_price=$7,sale_price=$8,
+  granted=$9,used=$10,available=$11,unlimited=$12,enabled=true,revision=revision+1,
   checked_at=NOW(),attempted_at=NOW(),updated_at=NOW(),query_failed=false,
-  exhausted_at=CASE WHEN $12::bigint=0 AND NOT $13::boolean THEN COALESCE(CASE WHEN key_digest=$5 THEN exhausted_at END,NOW()) END,
-  alert_claimed_at=CASE WHEN $12=0 AND NOT $13 AND key_digest=$5 THEN alert_claimed_at END,
-  alerted_at=CASE WHEN $12=0 AND NOT $13 AND key_digest=$5 THEN alerted_at END
-  WHERE user_id=$1 AND revision=$14 AND NOT EXISTS
+  exhausted_at=CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN COALESCE(CASE WHEN key_digest=$5 THEN exhausted_at END,NOW()) END,
+  alert_claimed_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alert_claimed_at END,
+  alerted_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alerted_at END
+  WHERE user_id=$1 AND revision=$13 AND NOT EXISTS
   (SELECT 1 FROM dedicated_line_transfers WHERE user_id=$1 AND status='pending')`, append(args, l.Revision)...)
 	}
 	if isUniqueConstraintViolation(err) {
@@ -193,6 +193,45 @@ func (r *dedicatedLineRepository) Freeze(ctx context.Context, userID, revision i
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *dedicatedLineRepository) DueTransferNotifications(ctx context.Context) ([]service.LineTransfer, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT t.id,t.user_id,u.email,l.name,t.key_tail,t.amount,t.cost_units,t.status,t.created_at
+ FROM dedicated_line_transfers t JOIN users u ON u.id=t.user_id JOIN dedicated_lines l ON l.id=t.line_id
+ WHERE t.status='pending' AND t.admin_notified_at IS NULL
+ AND (t.admin_notification_claimed_at IS NULL OR t.admin_notification_claimed_at<NOW()-interval '5 minutes')
+ ORDER BY t.id LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result := make([]service.LineTransfer, 0)
+	for rows.Next() {
+		var transfer service.LineTransfer
+		if err = rows.Scan(&transfer.ID, &transfer.UserID, &transfer.Email, &transfer.Name, &transfer.KeyTail, &transfer.Amount, &transfer.CostUnits, &transfer.Status, &transfer.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, transfer)
+	}
+	return result, rows.Err()
+}
+
+func (r *dedicatedLineRepository) ClaimTransferNotification(ctx context.Context, id int64) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE dedicated_line_transfers
+ SET admin_notification_claimed_at=NOW()
+ WHERE id=$1 AND status='pending' AND admin_notified_at IS NULL
+ AND (admin_notification_claimed_at IS NULL OR admin_notification_claimed_at<NOW()-interval '5 minutes')`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func (r *dedicatedLineRepository) MarkTransferNotified(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE dedicated_line_transfers SET admin_notified_at=NOW()
+ WHERE id=$1 AND status='pending'`, id)
+	return err
 }
 
 func (r *dedicatedLineRepository) Resolve(ctx context.Context, id, adminID int64, complete bool) (int64, error) {

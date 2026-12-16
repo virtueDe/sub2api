@@ -40,12 +40,20 @@ func TestDedicatedLineKeyOnly(t *testing.T) {
 func TestDedicatedLineQuotaRejectsMissingOrInvalid(t *testing.T) {
 	for _, input := range []string{`{}`, `{"success":false,"data":{}}`, `{"success":true,"data":{"user_quota":{"total_available":0}}}`,
 		`{"success":true,"data":{"total_granted":10,"total_used":10,"unlimited_quota":false}}`,
-		`{"success":true,"data":{"total_granted":10,"total_used":0,"total_available":0}}`, sampleTokenQuota + strings.Repeat(" ", 65536)} {
+		`{"success":true,"data":{"total_granted":10,"total_used":0,"total_available":0}}`,
+		`{"code":true,"data":{"total_granted":10,"total_used":0,"total_available":10,"unlimited_quota":false}}`,
+		sampleTokenQuota + strings.Repeat(" ", 65536)} {
 		q, err := decodeLineQuota(strings.NewReader(input))
 		require.ErrorIs(t, err, errLineQuery)
 		require.Nil(t, q)
 	}
-	q, err := decodeLineQuota(strings.NewReader(`{"success":true,"data":{"total_used":40,"unlimited_quota":true,"user_quota":{"total_available":4745}}}`))
+	q, err := decodeLineQuota(strings.NewReader(`{"code":true,"message":"ok","data":{"object":"token_usage","total_granted":5000000,"total_used":1200000,"total_available":3800000,"unlimited_quota":false,"user_quota":{"total_available":25000000,"total_used":8000000}}}`))
+	require.NoError(t, err)
+	require.EqualValues(t, 5000000, q.Granted)
+	require.EqualValues(t, 1200000, q.Used)
+	require.EqualValues(t, 3800000, q.Available)
+	require.False(t, q.Unlimited)
+	q, err = decodeLineQuota(strings.NewReader(`{"success":true,"data":{"total_used":40,"unlimited_quota":true,"user_quota":{"total_available":4745}}}`))
 	require.NoError(t, err)
 	require.True(t, q.Unlimited)
 	require.Zero(t, q.Available)
@@ -55,6 +63,8 @@ type lineTestRepo struct {
 	DedicatedLineRepository
 	line              *DedicatedLine
 	claimed, notified bool
+	transferClaimed   bool
+	transferNotified  bool
 }
 
 func (r *lineTestRepo) Get(_ context.Context, id int64) (*DedicatedLine, error) {
@@ -77,6 +87,26 @@ func (r *lineTestRepo) ClaimAlert(context.Context, *DedicatedLine) (bool, error)
 }
 func (r *lineTestRepo) MarkAlerted(context.Context, *DedicatedLine) error {
 	r.notified = true
+	return nil
+}
+func (r *lineTestRepo) DueTransferNotifications(context.Context) ([]LineTransfer, error) {
+	if r.transferNotified || r.line == nil || r.line.Latest == nil {
+		return nil, nil
+	}
+	return []LineTransfer{*r.line.Latest}, nil
+}
+func (r *lineTestRepo) ClaimTransferNotification(context.Context, int64) (bool, error) {
+	if r.transferClaimed || r.transferNotified {
+		return false, nil
+	}
+	r.transferClaimed = true
+	return true, nil
+}
+func (r *lineTestRepo) MarkTransferNotified(context.Context, int64) error {
+	r.transferNotified = true
+	return nil
+}
+func (r *lineTestRepo) Freeze(context.Context, int64, int64, decimal.Decimal) error {
 	return nil
 }
 
@@ -104,10 +134,12 @@ func TestDedicatedLineConfigurationAndIsolation(t *testing.T) {
 	s := DedicatedLineService{repo: r, crypt: lineTestCrypt{}, client: &http.Client{Transport: lineTestTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		require.Equal(t, "https://line.example/api/usage/token/", req.URL.String())
+		require.Equal(t, http.MethodGet, req.Method)
+		require.Nil(t, req.Body)
 		require.Equal(t, "Bearer demo-line-1234", req.Header.Get("Authorization"))
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sampleTokenQuota))}, nil
 	})}}
-	input := LineInput{LineSettings: LineSettings{Name: "A", Model: "M", Endpoint: "https://line.example/v1", Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)}, Key: "demo-line-1234"}
+	input := LineInput{LineSettings: LineSettings{Name: "A", Endpoint: "https://line.example/v1", Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)}, Key: "demo-line-1234"}
 	preview, err := s.Configure(ctx, 42, input, false)
 	require.NoError(t, err)
 	require.Nil(t, r.line)
@@ -166,4 +198,50 @@ func TestDedicatedLineExhaustionMail(t *testing.T) {
 	require.True(t, r.notified)
 	require.NoError(t, s.monitor(ctx, 9))
 	require.Equal(t, 2, mails)
+}
+
+func TestDedicatedLineTransferEmailRetriesAndIncludesUSDAndUnits(t *testing.T) {
+	r := &lineTestRepo{line: &DedicatedLine{Latest: &LineTransfer{
+		ID: 71, UserID: 9, Email: "customer@example.test", Amount: decimal.RequireFromString("687.50"),
+		CostUnits: 98214286, KeyTail: "7jX8", Status: "pending",
+	}}}
+	mails := 0
+	s := DedicatedLineService{
+		repo:  r,
+		users: &UserService{userRepo: lineTestUsers{}},
+		sendEmail: func(_ context.Context, to, subject, body string) error {
+			require.Equal(t, "admin@example.test", to)
+			require.Equal(t, "专线余额转移申请待处理", subject)
+			require.Contains(t, body, "customer@example.test")
+			require.Contains(t, body, "#71")
+			require.Contains(t, body, "$687.50 USD")
+			require.Contains(t, body, "$196.43 USD")
+			require.Contains(t, body, "98214286")
+			mails++
+			if mails == 1 {
+				return errors.New("mail unavailable")
+			}
+			return nil
+		},
+	}
+	transfer := r.line.Latest
+	require.Error(t, s.notifyTransferRequest(context.Background(), transfer))
+	require.False(t, r.transferNotified)
+	r.transferClaimed = false
+	require.NoError(t, s.notifyTransferRequest(context.Background(), transfer))
+	require.True(t, r.transferNotified)
+	require.NoError(t, s.notifyTransferRequest(context.Background(), transfer))
+	require.Equal(t, 2, mails)
+}
+
+func TestDedicatedLineTransferQueuesNotificationAfterSuccessfulFreeze(t *testing.T) {
+	r := &lineTestRepo{}
+	wake := make(chan struct{}, 1)
+	s := DedicatedLineService{repo: r, users: &UserService{}, transferNotifyWake: wake}
+	require.NoError(t, s.Transfer(context.Background(), 9, 3, decimal.NewFromInt(5)))
+	select {
+	case <-wake:
+	default:
+		t.Fatal("expected transfer submission to wake the email worker")
+	}
 }
