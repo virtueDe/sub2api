@@ -18,7 +18,6 @@ func (s *DedicatedLineService) run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		s.processTransferNotifications(ctx)
 		ids, err := s.repo.Due(ctx)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("list dedicated lines", "error", err)
@@ -37,6 +36,20 @@ func (s *DedicatedLineService) run(ctx context.Context) {
 			})
 		}
 		_ = batch.Wait()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *DedicatedLineService) runTransferNotifications(ctx context.Context) {
+	defer close(s.transferNotifyDone)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		s.processTransferNotifications(ctx)
 		select {
 		case <-ctx.Done():
 			return

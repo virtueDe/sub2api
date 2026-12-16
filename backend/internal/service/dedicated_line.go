@@ -157,6 +157,7 @@ type DedicatedLineService struct {
 	client             *http.Client
 	cancel             context.CancelFunc
 	done               chan struct{}
+	transferNotifyDone chan struct{}
 	transferNotifyWake chan struct{}
 }
 
@@ -164,14 +165,16 @@ func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncry
 	client := newSSRFSafeHTTPClient(8 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &DedicatedLineService{repo: repo, crypt: crypt, users: users, sendEmail: email.SendEmail, client: client, cancel: cancel, done: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1)}
+	s := &DedicatedLineService{repo: repo, crypt: crypt, users: users, sendEmail: email.SendEmail, client: client, cancel: cancel, done: make(chan struct{}), transferNotifyDone: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1)}
 	go s.run(ctx)
+	go s.runTransferNotifications(ctx)
 	return s
 }
 
 func (s *DedicatedLineService) Stop() {
 	s.cancel()
 	<-s.done
+	<-s.transferNotifyDone
 }
 
 func (s *DedicatedLineService) Admin(ctx context.Context, userID int64) (*LineAdminView, error) {

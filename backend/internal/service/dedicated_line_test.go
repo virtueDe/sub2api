@@ -65,6 +65,9 @@ type lineTestRepo struct {
 	claimed, notified bool
 	transferClaimed   bool
 	transferNotified  bool
+	notificationStart chan struct{}
+	notificationBlock <-chan struct{}
+	monitorDue        chan struct{}
 }
 
 func (r *lineTestRepo) Get(_ context.Context, id int64) (*DedicatedLine, error) {
@@ -89,7 +92,18 @@ func (r *lineTestRepo) MarkAlerted(context.Context, *DedicatedLine) error {
 	r.notified = true
 	return nil
 }
-func (r *lineTestRepo) DueTransferNotifications(context.Context) ([]LineTransfer, error) {
+func (r *lineTestRepo) DueTransferNotifications(ctx context.Context) ([]LineTransfer, error) {
+	if r.notificationStart != nil {
+		select {
+		case r.notificationStart <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.notificationBlock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if r.transferNotified || r.line == nil || r.line.Latest == nil {
 		return nil, nil
 	}
@@ -105,6 +119,15 @@ func (r *lineTestRepo) ClaimTransferNotification(context.Context, int64) (bool, 
 func (r *lineTestRepo) MarkTransferNotified(context.Context, int64) error {
 	r.transferNotified = true
 	return nil
+}
+func (r *lineTestRepo) Due(context.Context) ([]int64, error) {
+	if r.monitorDue != nil {
+		select {
+		case r.monitorDue <- struct{}{}:
+		default:
+		}
+	}
+	return nil, nil
 }
 func (r *lineTestRepo) Freeze(context.Context, int64, int64, decimal.Decimal) error {
 	return nil
@@ -244,4 +267,36 @@ func TestDedicatedLineTransferQueuesNotificationAfterSuccessfulFreeze(t *testing
 	default:
 		t.Fatal("expected transfer submission to wake the email worker")
 	}
+}
+
+func TestDedicatedLineNotificationWorkerDoesNotBlockQuotaMonitor(t *testing.T) {
+	r := &lineTestRepo{
+		notificationStart: make(chan struct{}, 1),
+		notificationBlock: make(chan struct{}),
+		monitorDue:        make(chan struct{}, 1),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &DedicatedLineService{
+		repo:               r,
+		done:               make(chan struct{}),
+		transferNotifyDone: make(chan struct{}),
+		transferNotifyWake: make(chan struct{}, 1),
+	}
+	go s.run(ctx)
+	go s.runTransferNotifications(ctx)
+	defer cancel()
+
+	select {
+	case <-r.notificationStart:
+	case <-time.After(time.Second):
+		t.Fatal("notification worker did not start")
+	}
+	select {
+	case <-r.monitorDue:
+	case <-time.After(time.Second):
+		t.Fatal("blocked notification worker prevented quota monitoring")
+	}
+	cancel()
+	<-s.done
+	<-s.transferNotifyDone
 }
