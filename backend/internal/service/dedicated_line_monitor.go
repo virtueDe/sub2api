@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
-	"html"
 	"log/slog"
 	"time"
 
@@ -68,10 +66,17 @@ func (s *DedicatedLineService) monitor(ctx context.Context, userID int64) error 
 	// one. Keep delivery retries independent of subsequent query failures.
 	checkErr := s.refresh(ctx, l)
 	l, err = s.repo.Get(ctx, userID)
-	if err != nil || l == nil || !l.Enabled || l.ExhaustedAt == nil || l.CheckedAt == nil {
+	if err != nil || l == nil || !l.Enabled || l.CheckedAt == nil {
 		return errors.Join(checkErr, err)
 	}
-	return errors.Join(checkErr, s.alert(ctx, l))
+	var adminErr, userErr error
+	if l.ExhaustedAt != nil {
+		adminErr = s.alert(ctx, l)
+	}
+	if checkErr == nil && !l.Failed && !l.Quota.Unlimited {
+		userErr = s.notifyLineUser(ctx, l)
+	}
+	return errors.Join(checkErr, adminErr, userErr)
 }
 
 func (s *DedicatedLineService) alert(ctx context.Context, l *DedicatedLine) error {
@@ -79,13 +84,7 @@ func (s *DedicatedLineService) alert(ctx context.Context, l *DedicatedLine) erro
 	if err != nil || !claimed {
 		return err
 	}
-	admin, err := s.users.GetFirstAdmin(ctx)
-	if err != nil {
-		return err
-	}
-	body := fmt.Sprintf("<p>用户 ID %d 的专线「%s」（Key 尾号 %s）于 %s 检测到额度已用尽。</p><p>请在用户管理中核对专线及待转移申请。</p>",
-		l.UserID, html.EscapeString(l.Name), html.EscapeString(l.KeyTail), l.ExhaustedAt.Format(time.RFC3339))
-	if err = s.sendEmail(ctx, admin.Email, "专线额度已用尽", body); err != nil {
+	if err = s.sendLineAlert(ctx, exhaustionAlertMail(l)); err != nil {
 		return err
 	}
 	// Finish recording successful delivery even if shutdown has started.

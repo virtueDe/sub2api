@@ -47,6 +47,8 @@ func RegisterAdminRoutes(
 		lines.POST("/users/:id/test", h.DedicatedLine.Configure)
 		lines.PUT("/users/:id", h.DedicatedLine.Configure)
 		lines.POST("/users/:id/disable", h.DedicatedLine.Disable)
+		lines.POST("/users/:id/usage/preview", h.DedicatedLine.PreviewUsage)
+		lines.POST("/users/:id/usage/import", h.DedicatedLine.ImportUsage)
 		lines.GET("/transfers", h.DedicatedLine.Pending)
 		lines.POST("/transfers/:id", h.DedicatedLine.Resolve)
 

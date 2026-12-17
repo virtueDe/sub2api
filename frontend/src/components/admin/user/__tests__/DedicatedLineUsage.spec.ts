@@ -1,0 +1,139 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import DedicatedLineModal from '../DedicatedLineModal.vue'
+import DedicatedLineUsageImport from '../DedicatedLineUsageImport.vue'
+import DedicatedLineCard from '@/components/user/dashboard/DedicatedLineCard.vue'
+import DedicatedLineUsageHistory from '@/components/user/dashboard/DedicatedLineUsageHistory.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import type { AdminUser } from '@/types'
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: api }))
+vi.mock('@/utils/format', () => ({ formatDateTime: (s: string) => s }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => api }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => api }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: object) => key + JSON.stringify(params ?? {}) }) }))
+const global = { stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' }, ConfirmDialog: true, Pagination: true } }
+
+const user = { id: 19, email: 'target@example.test' } as AdminUser
+const config = { name: 'A', enabled: true, revision: 2, key_tail: '4321', cost_price: '1', sale_price: '2', endpoint: 'https://example.test', pending: false }
+const row = {
+  used_at: '2026-12-17 15:05:30', type: '消耗', model: 'demo-model', group: 'demo-group', stream: false,
+  input_tokens: 92, output_tokens: 4224, cache_read: 0, cache_write: 0, duration: '86s', details: '大小 2048x2048, 品质 max',
+  request_id: 'request-1', ip: '192.0.2.1', fee: 'SECRET_FEE'
+}
+const batch = { id: 5, token_name: 'demo-token', start: '2026-12-11 00:00:00', end: '2026-12-17 23:59:59', count: 21, imported_at: '2026-12-18T00:00:00Z' }
+const preview = { ...batch, preview_token: 'receipt', records: Array.from({ length: 21 }, (_, i) => ({ ...row, request_id: String(i), model: 'model-' + i })) }
+const button = (w: ReturnType<typeof mount>, key: string) => w.findAll('button').find(el => el.text().includes(key))!
+
+describe('dedicated line usage publication', () => {
+  beforeEach(() => { vi.resetAllMocks() })
+
+  it('opens for an enabled line, previews all pages, checks ownership and submits exactly once', async () => {
+    api.get.mockResolvedValue({ data: config })
+    api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: batch })
+    const w = mount(DedicatedLineModal, { props: { user }, global })
+    await flushPromises()
+    await button(w, 'usage.importTitle').trigger('click')
+    const input = w.get('input[type=file]')
+    const file = new File(['example'], 'usage-logs-20261211-20261217.csv')
+    Object.defineProperty(input.element, 'files', { value: [file] })
+    await input.trigger('change')
+    expect(api.post).not.toHaveBeenCalled()
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    const [url, form] = api.post.mock.calls[0]
+    expect(url).toBe('/admin/dedicated-lines/users/19/usage/preview')
+    expect(form.get('start')).toBe(batch.start)
+    expect(form.get('end')).toBe(batch.end)
+    expect(form.get('revision')).toBe('2')
+    expect(form.has('preview_token')).toBe(false)
+    expect(w.text()).toContain('demo-token')
+    expect(w.text()).toContain(user.email)
+    expect(w.text()).not.toContain('SECRET_FEE')
+    expect(w.findAll('tbody tr')).toHaveLength(20)
+    w.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(w.text()).toContain('model-20')
+    expect(button(w, 'usage.publish').attributes('disabled')).toBeDefined()
+    await w.get('input[type=checkbox]').setValue(true)
+    const publish = button(w, 'usage.publish')
+    await Promise.all([publish.trigger('click'), publish.trigger('click')])
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledTimes(2)
+    expect(api.post.mock.calls[1][0]).toBe('/admin/dedicated-lines/users/19/usage/import')
+    expect(api.post.mock.calls[1][1].get('preview_token')).toBe('receipt')
+    expect(api.showSuccess).toHaveBeenCalledOnce()
+    expect(w.findComponent(DedicatedLineUsageImport).exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('invalidates a preview after period or file changes and shows validation errors', async () => {
+    api.post.mockResolvedValue({ data: preview })
+    const w = mount(DedicatedLineUsageImport, { props: { user, config }, global })
+    const input = w.get('input[type=file]')
+    const setFile = async (name: string) => {
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['example'], name)] })
+      await input.trigger('change')
+    }
+    await setFile('usage-logs-20261211-20261217.csv')
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    await w.get('input[type=checkbox]').setValue(true)
+    await w.get('input[type=datetime-local]').setValue('2026-12-12T00:00')
+    expect(w.find('table').exists()).toBe(false)
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    expect(button(w, 'usage.publish').attributes('disabled')).toBeDefined()
+    await setFile('other.csv')
+    expect(w.find('table').exists()).toBe(false)
+    api.post.mockRejectedValueOnce(new Error('mixed tokens'))
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toContain('mixed tokens')
+    await setFile('file.xlsx')
+    expect(button(w, 'usage.preview').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
+  it('shows only published batches, changes pages and periods and never renders cost fields', async () => {
+    api.get.mockResolvedValueOnce({ data: { ...config, balance: '0' } })
+      .mockResolvedValueOnce({ data: [batch, { ...batch, id: 4, token_name: 'other', count: 1 }] })
+      .mockResolvedValueOnce({ data: { page: 1, items: [row] } })
+      .mockResolvedValueOnce({ data: { page: 2, items: [{ ...row, model: 'page-two' }] } })
+      .mockResolvedValueOnce({ data: { page: 1, items: [{ ...row, model: 'other-batch' }] } })
+    const w = mount(DedicatedLineCard, { global })
+    await flushPromises()
+    await button(w, 'usage.history').trigger('click')
+    await flushPromises()
+    expect(api.get.mock.calls[1][0]).toBe('/user/dedicated-line/usage')
+    expect(w.text()).toContain(batch.start)
+    expect(w.text()).toContain('demo-model')
+    expect(w.text()).not.toContain('SECRET_FEE')
+    await button(w, 'usage.more').trigger('click')
+    expect(w.text()).toContain('request-1')
+    expect(w.text()).toContain('192.0.2.1')
+    w.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(api.get).toHaveBeenLastCalledWith('/user/dedicated-line/usage/5', { params: { page: 2, page_size: 20 } })
+    expect(w.text()).toContain('page-two')
+    await w.get('select').setValue('4')
+    await flushPromises()
+    expect(api.get).toHaveBeenLastCalledWith('/user/dedicated-line/usage/4', { params: { page: 1, page_size: 20 } })
+    expect(w.text()).toContain('other-batch')
+    expect(w.text()).not.toContain('page-two')
+    w.unmount()
+  })
+
+  it('handles unpublished records and a failed refresh without exposing stale rows', async () => {
+    api.get.mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error('unavailable'))
+    const w = mount(DedicatedLineUsageHistory, { props: { line: { ...config, balance: '0', failed: false } }, global })
+    await flushPromises()
+    expect(w.text()).toContain('usage.emptyHint')
+    await button(w, 'common.refresh').trigger('click')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toContain('dedicatedLine.loadFailed')
+    expect(w.find('table').exists()).toBe(false)
+    w.unmount()
+  })
+})

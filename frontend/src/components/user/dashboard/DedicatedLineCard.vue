@@ -8,10 +8,15 @@
         </div>
         <p class="mt-1 break-all text-sm text-gray-500 dark:text-gray-400">{{ line.name }} · Key ••••{{ line.key_tail }}</p>
       </div>
-      <button class="btn btn-secondary btn-sm" :disabled="busy" @click="refresh">
-        <Icon name="refresh" size="sm" class="mr-1.5" :class="{ 'animate-spin': busy }" />
-        {{ t('common.refresh') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button class="btn btn-secondary btn-sm" :disabled="busy" @click="refresh">
+          <Icon name="refresh" size="sm" class="mr-1.5" :class="{ 'animate-spin': busy }" />
+          {{ t('common.refresh') }}
+        </button>
+        <button class="btn btn-secondary btn-sm" @click="historyOpen = true">
+          <Icon name="document" size="sm" class="mr-1.5" />{{ t('dedicatedLine.usage.history') }}
+        </button>
+      </div>
     </div>
     <p v-if="line.failed || reloadFailed" class="mt-4 text-sm text-amber-700 dark:text-amber-300" role="status">
       {{ t(line.quota ? 'dedicatedLine.stale' : 'dedicatedLine.unavailable') }}
@@ -52,6 +57,7 @@
         {{ t(pending ? 'dedicatedLine.waiting' : 'dedicatedLine.transfer') }}
       </button>
     </div>
+    <DedicatedLineUsageHistory v-if="historyOpen" :key="line.revision" :line="line" @close="historyOpen = false" />
     <ConfirmDialog :show="confirming" :title="t('dedicatedLine.transfer')" :confirm-text="t('dedicatedLine.submit')"
       :message="t('dedicatedLine.confirm', { amount: lineMoney(line.balance), name: line.name, tail: line.key_tail })"
       @cancel="confirming = false" @confirm="submit" />
@@ -67,6 +73,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { dedicatedLineAPI, lineMoney, type MyLine } from '@/api/dedicatedLine'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DedicatedLineUsageHistory from './DedicatedLineUsageHistory.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -78,6 +85,7 @@ const app = useAppStore()
 const line = ref<MyLine | null>(null)
 const busy = ref(false)
 const confirming = ref(false)
+const historyOpen = ref(false)
 const reloadFailed = ref(false)
 const pending = computed(() => line.value?.latest?.status === 'pending')
 const percentage = computed(() => {

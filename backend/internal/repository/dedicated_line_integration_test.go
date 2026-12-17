@@ -191,3 +191,136 @@ func transfersForUser(transfers []service.LineTransfer, userID int64) []service.
 	}
 	return filtered
 }
+
+func TestDedicatedLineUserAlerts(t *testing.T) {
+	ctx := context.Background()
+	u := mustCreateUser(t, testEntClient(t), &service.User{Email: uuid.NewString() + "@example.test"})
+	r := NewDedicatedLineRepository(integrationDB)
+	exec := func(query string) {
+		t.Helper()
+		_, err := integrationDB.Exec(query, u.ID)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() {
+		exec("DELETE FROM dedicated_lines WHERE user_id=$1")
+		exec("DELETE FROM users WHERE id=$1")
+	})
+	prefs := func() *service.User {
+		t.Helper()
+		user, err := r.LineNotifyUser(ctx, u.ID)
+		require.NoError(t, err)
+		require.NotNil(t, user)
+		return user
+	}
+	require.Empty(t, prefs().Email)
+	exec(`INSERT INTO auth_identities(user_id,provider_type,provider_key,provider_subject)
+ SELECT id,'email','email',upper(email) FROM users WHERE id=$1`)
+	require.Empty(t, prefs().Email)
+	exec("UPDATE auth_identities SET verified_at=NOW() WHERE user_id=$1")
+	require.Equal(t, u.Email, prefs().Email)
+	exec(`UPDATE users SET email='new-'||email,balance_notify_threshold=10,
+ balance_notify_extra_emails='[{"email":"extra@example.test","verified":true}]' WHERE id=$1`)
+	p := prefs()
+	require.Empty(t, p.Email)
+	require.Equal(t, 10.0, *p.BalanceNotifyThreshold)
+	require.Len(t, p.BalanceNotifyExtraEmails, 1)
+	require.True(t, p.BalanceNotifyExtraEmails[0].Verified)
+
+	line := &service.DedicatedLine{UserID: u.ID, KeyDigest: uuid.NewString(), KeyTail: "A8F2", EncryptedKey: "test",
+		LineSettings: service.LineSettings{Name: "test", Endpoint: "https://example.test/api/usage/token/", Cost: decimal.NewFromInt(1), Sale: decimal.NewFromInt(2)},
+		Quota:        service.LineQuota{Granted: 5000000, Available: 1000000}}
+	require.NoError(t, r.Save(ctx, line))
+	get := func() *service.DedicatedLine {
+		t.Helper()
+		l, err := r.Get(ctx, u.ID)
+		require.NoError(t, err)
+		require.NotNil(t, l)
+		return l
+	}
+	line = get()
+	ids, err := r.Due(ctx)
+	require.NoError(t, err)
+	require.Contains(t, ids, u.ID)
+	threshold := decimal.NewFromInt(5)
+	claim := func(l *service.DedicatedLine, hash string) int64 {
+		t.Helper()
+		id, err := r.ClaimUserAlert(ctx, l, hash, threshold)
+		require.NoError(t, err)
+		return id
+	}
+	check := func(available int64) {
+		t.Helper()
+		require.NoError(t, r.RecordCheck(ctx, line, &service.LineQuota{Granted: 5000000, Available: available}))
+		line = get()
+	}
+	var wg sync.WaitGroup
+	var results [4]int64
+	var errs [4]error
+	for i := range results {
+		wg.Go(func() { results[i], errs[i] = r.ClaimUserAlert(ctx, line, "alice", threshold) })
+	}
+	wg.Wait()
+	var lowID int64
+	for i, id := range results {
+		require.NoError(t, errs[i])
+		if id > 0 {
+			require.Zero(t, lowID)
+			lowID = id
+		}
+	}
+	require.Positive(t, lowID)
+	require.NoError(t, r.MarkUserAlerted(ctx, lowID))
+	bob := claim(line, "bob")
+	require.Positive(t, bob)
+	require.Zero(t, claim(line, "bob"))
+	exec(`UPDATE dedicated_line_user_alerts SET claimed_at=NOW()-interval '6 minutes'
+ WHERE line_id=(SELECT id FROM dedicated_lines WHERE user_id=$1)`)
+	retry := claim(line, "bob")
+	require.Positive(t, retry)
+	require.NotEqual(t, bob, retry)
+	require.Zero(t, claim(line, "alice"))
+	require.NoError(t, r.RecordCheck(ctx, line, nil))
+	require.Zero(t, claim(get(), "charlie"))
+	check(500000)
+	require.Zero(t, claim(line, "alice"))
+	check(0)
+	emptyID := claim(line, "alice")
+	require.Positive(t, emptyID)
+	require.NotEqual(t, lowID, emptyID)
+	require.NoError(t, r.MarkUserAlerted(ctx, emptyID))
+	directID := claim(line, "charlie")
+	require.Positive(t, directID)
+	require.NoError(t, r.MarkUserAlerted(ctx, directID))
+	require.Zero(t, claim(line, "alice"))
+	admin, err := r.ClaimAlert(ctx, line)
+	require.NoError(t, err)
+	require.True(t, admin)
+	check(500000) // $2 partial recovery
+	require.Zero(t, claim(line, "alice"))
+	require.Zero(t, claim(line, "charlie"))
+	check(0)
+	require.Positive(t, claim(line, "alice"))
+	require.Positive(t, claim(line, "charlie"))
+	stale := line
+	check(1250000) // $5 at sale price re-arms the low alert
+	require.Zero(t, claim(stale, "charlie"))
+	check(1000000)
+	nextID := claim(line, "alice")
+	require.Positive(t, nextID)
+	require.NotEqual(t, lowID, nextID)
+	require.NoError(t, r.MarkUserAlerted(ctx, lowID))
+	var sent bool
+	require.NoError(t, integrationDB.QueryRow("SELECT notified_at IS NOT NULL FROM dedicated_line_user_alerts WHERE id=$1", nextID).Scan(&sent))
+	require.False(t, sent)
+	require.NoError(t, r.Save(ctx, line))
+	line = get()
+	require.Zero(t, claim(line, "alice"))
+	line.KeyDigest = uuid.NewString()
+	require.NoError(t, r.Save(ctx, line))
+	line = get()
+	require.Positive(t, claim(line, "alice"))
+	require.NoError(t, r.RecordCheck(ctx, line, &service.LineQuota{Unlimited: true}))
+	require.Zero(t, claim(get(), "alice"))
+	check(1000000)
+	require.Positive(t, claim(line, "alice"))
+}

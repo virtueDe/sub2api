@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Subject}}</title>
+</head>
+<body style="margin:0;background:#f1f4f7;color:#172b39;font:15px/1.6 Arial,'PingFang SC','Microsoft YaHei',sans-serif">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f4f7">
+    <tr><td align="center" style="padding:24px 12px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #dfe6ec;border-radius:16px">
+        <tr><td align="left" style="padding:24px 5% 20px">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <tr>
+              <td style="font-size:16px;font-weight:bold;word-break:break-all">{{.SiteName}} <span style="color:#778694;font-size:13px;font-weight:normal"> / 专线服务</span></td>
+              <td align="right" width="88" style="font-size:13px;font-weight:bold">
+                {{if .TransferID}}<span style="color:#05675b;background:#e2f6ef;padding:5px 12px;border-radius:20px">待处理</span>
+                {{else}}<span style="color:#a73b14;background:#ffede1;padding:5px 12px;border-radius:20px">{{if .Customer}}余额提醒{{else}}额度告警{{end}}</span>{{end}}
+              </td>
+            </tr>
+          </table>
+          <h1 style="font-size:23px;line-height:1.4;margin:24px 0 16px">{{if .Customer}}{{.Subject}}{{else if .TransferID}}专线余额转移申请 <span style="color:#657687">#{{.TransferID}}</span>{{else}}专线额度已用尽{{end}}</h1>
+          {{if .TransferID}}
+          <div style="background:#edf9f5;color:#075f53;padding:16px 20px;border-radius:10px">
+            <div style="font-size:14px">应加专线额度（约）</div>
+            <div style="font-size:32px;font-weight:bold;line-height:1.4;word-break:break-all">${{.Credit}} <span style="font-size:15px">USD</span></div>
+            <div style="font-size:14px">原始额度 <b>{{.Units}}</b></div>
+          </div>
+          {{else}}
+          <div style="background:#fff4eb;color:#993d15;padding:16px 20px;border-radius:10px">
+            <div style="font-size:14px">{{if .Customer}}专线剩余额度{{else}}检测时该 Key 的剩余额度{{end}}</div>
+            <div style="font-size:32px;font-weight:bold;line-height:1.4;word-break:break-all">{{if .Customer}}{{.Remaining}}{{else}}$0.00{{end}} <span style="font-size:15px">USD</span></div>
+            <div style="font-size:14px">{{if .Threshold}}已低于您的提醒阈值 <b>${{.Threshold}} USD</b>。{{else}}该 Key 的请求可能因额度不足而失败。{{end}}</div>
+          </div>
+          {{end}}
+          <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;table-layout:fixed;margin-top:12px">
+            {{if .TransferID}}
+            <tr><td width="96" style="color:#5a6b7b;padding:8px 0">站内冻结金额</td><td align="right" style="word-break:break-all"><b>${{.Frozen}} USD</b></td></tr>
+            <tr><td style="color:#5a6b7b;padding:8px 0">用户邮箱</td><td align="right" style="word-break:break-all">{{.Email}}</td></tr>
+            {{end}}
+            {{if not .Customer}}<tr><td width="96" style="color:#5a6b7b;padding:8px 0">用户 ID</td><td align="right">{{.UserID}}</td></tr>{{end}}
+            <tr><td width="96" style="color:#5a6b7b;padding:8px 0">专线名称</td><td align="right" style="word-break:break-all">{{.LineName}}</td></tr>
+            <tr><td style="color:#5a6b7b;padding:8px 0">Key 尾号</td><td align="right" style="font-family:Consolas,monospace">•••• {{.KeyTail}}</td></tr>
+            <tr><td style="color:#5a6b7b;padding:8px 0">{{if .TransferID}}提交时间{{else}}检测时间{{end}}</td><td align="right">{{.EventTime}}</td></tr>
+          </table>
+          <div style="border-top:1px solid #e3e9ee;margin-top:12px;padding-top:16px;font-size:14px;line-height:1.8">
+            {{if .Customer}}
+            您可以在仪表盘查看专线余额，或申请将站内全部余额转入专线。转移需要管理员确认，提交后请留意处理进度。
+            {{else if .TransferID}}
+            请先在「用户管理 → 专线转移申请」核对申请 #{{.TransferID}} 仍待处理，再到专线后台按<b>原始额度</b>加款。加款成功后，回到申请列表点击「确认已转移」，结清冻结款。
+            {{else}}
+            请在「用户管理」核对专线和 Key 尾号，并查看「专线转移申请」。如有待处理申请，请先核对加款记录，避免重复加款。
+            {{end}}
+          </div>
+          {{if .UsersURL}}<a href="{{.UsersURL}}" style="display:inline-block;margin-top:18px;padding:11px 22px;border-radius:8px;background:#173746;color:#fff;font-weight:bold;font-size:14px;text-decoration:none">前往用户管理 →</a>{{end}}
+          {{if .DashboardURL}}<a href="{{.DashboardURL}}" style="display:inline-block;margin-top:18px;padding:11px 22px;border-radius:8px;background:#173746;color:#fff;font-weight:bold;font-size:14px;text-decoration:none">查看专线余额 →</a>{{end}}
+          {{if .Customer}}<div style="margin-top:20px;font-size:12px;color:#657687">专线与站内余额共用提醒设置。{{if .UnsubscribeURL}}<a href="{{.UnsubscribeURL}}" style="color:#52697b">退订余额提醒</a>{{else}}您可以在个人设置中关闭余额提醒。{{end}}</div>{{end}}
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

@@ -25,7 +25,7 @@ describe('dedicated line management', () => {
     expect(w.text()).not.toContain('dedicatedLine.model')
     expect(w.get('.btn-primary').attributes('disabled')).toBeDefined()
     expect((w.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
-    await w.findAll('button')[1].trigger('click')
+    await w.findAll('button').find(button => button.text().includes('dedicatedLine.test'))!.trigger('click')
     await flushPromises()
     expect(api.post.mock.calls[0][0]).toBe('/admin/dedicated-lines/users/4/test')
     expect(api.post.mock.calls[0][1]).not.toHaveProperty('model')

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
@@ -59,15 +60,14 @@ func lineAffected(result sql.Result, err error) error {
 func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.DedicatedLine) error {
 	q := l.Quota
 	args := []any{l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale, q.Granted, q.Used, q.Available, q.Unlimited}
-	var result sql.Result
 	var err error
 	if l.Revision == 0 {
-		result, err = r.db.ExecContext(ctx, `INSERT INTO dedicated_lines
+		err = lineAffected(r.db.ExecContext(ctx, `INSERT INTO dedicated_lines
   (user_id,name,endpoint,encrypted_key,key_digest,key_tail,model,cost_price,sale_price,granted,used,available,unlimited,checked_at,attempted_at,exhausted_at)
   SELECT id,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,NOW(),NOW(),CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN NOW() END
-  FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT (user_id) DO NOTHING`, args...)
+  FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT (user_id) DO NOTHING`, args...))
 	} else {
-		result, err = r.db.ExecContext(ctx, `UPDATE dedicated_lines SET
+		err = r.updateQuota(ctx, l, &q, `UPDATE dedicated_lines SET
   name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,cost_price=$7,sale_price=$8,
   granted=$9,used=$10,available=$11,unlimited=$12,enabled=true,revision=revision+1,
   checked_at=NOW(),attempted_at=NOW(),updated_at=NOW(),query_failed=false,
@@ -75,12 +75,12 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
   alert_claimed_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alert_claimed_at END,
   alerted_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alerted_at END
   WHERE user_id=$1 AND revision=$13 AND NOT EXISTS
-  (SELECT 1 FROM dedicated_line_transfers WHERE user_id=$1 AND status='pending')`, append(args, l.Revision)...)
+  (SELECT 1 FROM dedicated_line_transfers WHERE user_id=$1 AND status='pending') RETURNING id`, append(args, l.Revision)...)
 	}
 	if isUniqueConstraintViolation(err) {
 		return service.ErrLineDuplicate
 	}
-	return lineAffected(result, err)
+	return err
 }
 
 func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, revision int64) error {
@@ -90,10 +90,11 @@ func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, revision 
 }
 
 func (r *dedicatedLineRepository) Due(ctx context.Context) ([]int64, error) {
+	// Include recent dashboard checks so they cannot starve the mail worker.
+	// ClaimCheck still enforces the shared upstream request interval.
 	rows, err := r.db.QueryContext(ctx, `SELECT l.user_id FROM dedicated_lines l JOIN users u ON u.id=l.user_id
  WHERE l.enabled AND u.deleted_at IS NULL AND u.status='active'
- AND (l.attempted_at IS NULL OR l.attempted_at < NOW()-interval '30 seconds'
- OR (l.exhausted_at IS NOT NULL AND l.alerted_at IS NULL)) ORDER BY l.attempted_at NULLS FIRST`)
+ ORDER BY l.attempted_at NULLS FIRST`)
 	if err != nil {
 		return nil, err
 	}
@@ -127,12 +128,93 @@ func (r *dedicatedLineRepository) RecordCheck(ctx context.Context, l *service.De
 		_, err := r.db.ExecContext(ctx, `UPDATE dedicated_lines SET query_failed=true WHERE id=$1 AND revision=$2 AND enabled`, l.ID, l.Revision)
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE dedicated_lines SET checked_at=NOW(),query_failed=false,
+	err := r.updateQuota(ctx, l, q, `UPDATE dedicated_lines SET checked_at=NOW(),query_failed=false,
  granted=$3,used=$4,available=$5,unlimited=$6,
  exhausted_at=CASE WHEN $5::bigint=0 AND NOT $6::boolean THEN COALESCE(exhausted_at,NOW()) END,
  alert_claimed_at=CASE WHEN $5=0 AND NOT $6 THEN alert_claimed_at END,
  alerted_at=CASE WHEN $5=0 AND NOT $6 THEN alerted_at END
- WHERE id=$1 AND revision=$2 AND enabled`, l.ID, l.Revision, q.Granted, q.Used, q.Available, q.Unlimited)
+ WHERE id=$1 AND revision=$2 AND enabled RETURNING id`, l.ID, l.Revision, q.Granted, q.Used, q.Available, q.Unlimited)
+	if errors.Is(err, service.ErrLineChanged) {
+		return nil // An in-flight check was superseded by a configuration change.
+	}
+	return err
+}
+
+// Pulling quota from the dashboard, saving a binding and polling must all
+// re-arm alerts atomically with the successful observation. A failed query
+// never reaches this path. A partial top-up only re-arms exhaustion.
+func (r *dedicatedLineRepository) updateQuota(ctx context.Context, l *service.DedicatedLine, q *service.LineQuota, query string, args ...any) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id int64
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrLineChanged
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM dedicated_line_user_alerts
+ WHERE line_id=$1 AND (key_digest<>$2 OR $3 OR threshold<=$4)`,
+		id, l.KeyDigest, q.Unlimited, l.SaleAmount(q.Available))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Load notification preferences without exposing unverified login addresses.
+func (r *dedicatedLineRepository) LineNotifyUser(ctx context.Context, userID int64) (*service.User, error) {
+	u := &service.User{ID: userID}
+	var raw string
+	err := r.db.QueryRowContext(ctx, `SELECT u.balance_notify_enabled,u.balance_notify_threshold_type,
+ u.balance_notify_threshold,u.total_recharged,u.balance_notify_extra_emails,
+ CASE WHEN EXISTS (SELECT 1 FROM auth_identities a WHERE a.user_id=u.id AND a.provider_type='email'
+ AND a.verified_at IS NOT NULL AND lower(btrim(a.provider_subject))=lower(btrim(u.email)))
+ THEN btrim(u.email) ELSE '' END
+ FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL AND u.status='active'`, userID).Scan(
+		&u.BalanceNotifyEnabled, &u.BalanceNotifyThresholdType, &u.BalanceNotifyThreshold,
+		&u.TotalRecharged, &raw, &u.Email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.BalanceNotifyExtraEmails = service.ParseNotifyEmails(raw)
+	if v := strings.TrimSpace(raw); v != "" && v != "[]" && len(u.BalanceNotifyExtraEmails) == 0 {
+		return nil, errors.New("invalid dedicated line notification preferences")
+	}
+	return u, nil
+}
+
+func (r *dedicatedLineRepository) ClaimUserAlert(ctx context.Context, l *service.DedicatedLine, recipientHash string, threshold decimal.Decimal) (int64, error) {
+	// Lock the observed binding before claiming. A concurrent recovery or key
+	// change either invalidates this snapshot or clears the claim afterwards.
+	// Exhaustion supersedes a low alert, including any in-flight delivery.
+	// A small top-up must not downgrade the same episode into a new warning.
+	var id int64
+	err := r.db.QueryRowContext(ctx, `INSERT INTO dedicated_line_user_alerts AS a
+ (line_id,key_digest,recipient_hash,exhausted_at,threshold)
+ SELECT id,key_digest,$4,exhausted_at,$5 FROM dedicated_lines
+ WHERE id=$1 AND revision=$2 AND checked_at=$3 AND enabled AND NOT query_failed AND NOT unlimited
+ FOR UPDATE
+ ON CONFLICT (line_id,recipient_hash) DO UPDATE SET id=EXCLUDED.id,claimed_at=NOW(),notified_at=NULL,
+ exhausted_at=EXCLUDED.exhausted_at,threshold=EXCLUDED.threshold
+ WHERE (EXCLUDED.exhausted_at IS NOT NULL AND a.exhausted_at IS DISTINCT FROM EXCLUDED.exhausted_at)
+ OR (a.notified_at IS NULL AND a.claimed_at<NOW()-interval '5 minutes')
+ RETURNING id`, l.ID, l.Revision, l.CheckedAt, recipientHash, threshold).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}
+
+func (r *dedicatedLineRepository) MarkUserAlerted(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE dedicated_line_user_alerts SET notified_at=NOW() WHERE id=$1`, id)
 	return err
 }
 

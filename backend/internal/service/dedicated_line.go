@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,6 +31,7 @@ var (
 )
 
 type DedicatedLineRepository interface {
+	LineUsageRepository
 	Get(context.Context, int64) (*DedicatedLine, error)
 	Save(context.Context, *DedicatedLine) error
 	Disable(context.Context, int64, int64) error
@@ -41,6 +40,9 @@ type DedicatedLineRepository interface {
 	RecordCheck(context.Context, *DedicatedLine, *LineQuota) error
 	ClaimAlert(context.Context, *DedicatedLine) (bool, error)
 	MarkAlerted(context.Context, *DedicatedLine) error
+	LineNotifyUser(context.Context, int64) (*User, error)
+	ClaimUserAlert(context.Context, *DedicatedLine, string, decimal.Decimal) (int64, error)
+	MarkUserAlerted(context.Context, int64) error
 	Freeze(context.Context, int64, int64, decimal.Decimal) error
 	DueTransferNotifications(context.Context) ([]LineTransfer, error)
 	ClaimTransferNotification(context.Context, int64) (bool, error)
@@ -126,12 +128,14 @@ type LinePreview struct {
 	CostRemaining decimal.Decimal `json:"cost_remaining"`
 }
 
+// SaleAmount is the USD amount shown to the customer for this key.
+func (l *DedicatedLine) SaleAmount(units int64) decimal.Decimal {
+	return decimal.NewFromInt(units).Mul(l.Sale).DivRound(l.Cost.Mul(decimal.NewFromInt(DedicatedLineUnitsPerDollar)), 8)
+}
+
 func (l *DedicatedLine) saleQuota() LineSaleQuota {
-	convert := func(units int64) decimal.Decimal {
-		return decimal.NewFromInt(units).Mul(l.Sale).DivRound(l.Cost.Mul(decimal.NewFromInt(DedicatedLineUnitsPerDollar)), 8)
-	}
 	q := l.Quota
-	return LineSaleQuota{Total: convert(q.Granted), Used: convert(q.Used), Remaining: convert(q.Available), Unlimited: q.Unlimited}
+	return LineSaleQuota{Total: l.SaleAmount(q.Granted), Used: l.SaleAmount(q.Used), Remaining: l.SaleAmount(q.Available), Unlimited: q.Unlimited}
 }
 
 func (l *DedicatedLine) userView() *LineUserView {
@@ -153,6 +157,8 @@ type DedicatedLineService struct {
 	repo               DedicatedLineRepository
 	crypt              SecretEncryptor
 	users              *UserService
+	settings           SettingRepository
+	balanceNotify      *BalanceNotifyService
 	sendEmail          func(context.Context, string, string, string) error
 	client             *http.Client
 	cancel             context.CancelFunc
@@ -161,11 +167,15 @@ type DedicatedLineService struct {
 	transferNotifyWake chan struct{}
 }
 
-func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncryptor, users *UserService, email *EmailService) *DedicatedLineService {
+func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncryptor, users *UserService, email *EmailService, balanceNotify *BalanceNotifyService) *DedicatedLineService {
 	client := newSSRFSafeHTTPClient(8 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &DedicatedLineService{repo: repo, crypt: crypt, users: users, sendEmail: email.SendEmail, client: client, cancel: cancel, done: make(chan struct{}), transferNotifyDone: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1)}
+	s := &DedicatedLineService{
+		repo: repo, crypt: crypt, users: users, settings: email.settingRepo, sendEmail: email.SendEmail, balanceNotify: balanceNotify,
+		client: client, cancel: cancel, done: make(chan struct{}),
+		transferNotifyDone: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1),
+	}
 	go s.run(ctx)
 	go s.runTransferNotifications(ctx)
 	return s
@@ -383,27 +393,13 @@ func (s *DedicatedLineService) notifyTransferRequest(ctx context.Context, transf
 	if err != nil || !claimed {
 		return err
 	}
-	admin, err := s.users.GetFirstAdmin(notifyCtx)
-	if err != nil {
+	if err = s.sendLineAlert(notifyCtx, transferAlertMail(transfer)); err != nil {
 		return err
 	}
-	if admin == nil || strings.TrimSpace(admin.Email) == "" {
-		return errors.New("no administrator email is configured")
-	}
-	creditUSD := decimal.NewFromInt(transfer.CostUnits).
-		DivRound(decimal.NewFromInt(DedicatedLineUnitsPerDollar), 2).StringFixed(2)
-	body := fmt.Sprintf(
-		"<p>用户 %s（ID %d）提交了专线余额转移申请 #%d。</p>"+
-			"<p>站内冻结金额：$%s USD</p>"+
-			"<p>应加专线额度：约 $%s USD（原始额度 %d）</p>"+
-			"<p>请先在专线服务后台完成加款，再到用户管理的「专线转移申请」中确认。</p>",
-		html.EscapeString(transfer.Email), transfer.UserID, transfer.ID,
-		transfer.Amount.StringFixed(2), creditUSD, transfer.CostUnits,
-	)
-	if err = s.sendEmail(notifyCtx, admin.Email, "专线余额转移申请待处理", body); err != nil {
-		return err
-	}
-	return s.repo.MarkTransferNotified(notifyCtx, transfer.ID)
+	// SMTP can finish after the lookup deadline. Record acceptance with a fresh deadline.
+	markCtx, markCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer markCancel()
+	return s.repo.MarkTransferNotified(markCtx, transfer.ID)
 }
 
 func (s *DedicatedLineService) processTransferNotifications(ctx context.Context) {

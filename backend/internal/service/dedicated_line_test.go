@@ -62,6 +62,9 @@ func TestDedicatedLineQuotaRejectsMissingOrInvalid(t *testing.T) {
 type lineTestRepo struct {
 	DedicatedLineRepository
 	line              *DedicatedLine
+	notifyUser        *User
+	userClaims        map[string]int64
+	userNotified      map[int64]bool
 	claimed, notified bool
 	transferClaimed   bool
 	transferNotified  bool
@@ -90,6 +93,24 @@ func (r *lineTestRepo) ClaimAlert(context.Context, *DedicatedLine) (bool, error)
 }
 func (r *lineTestRepo) MarkAlerted(context.Context, *DedicatedLine) error {
 	r.notified = true
+	return nil
+}
+func (r *lineTestRepo) LineNotifyUser(context.Context, int64) (*User, error) {
+	return r.notifyUser, nil
+}
+func (r *lineTestRepo) ClaimUserAlert(_ context.Context, l *DedicatedLine, hash string, _ decimal.Decimal) (int64, error) {
+	if l.Quota.Available == 0 {
+		hash += ":empty"
+	}
+	if r.userClaims[hash] != 0 {
+		return 0, nil
+	}
+	id := int64(len(r.userClaims) + 1)
+	r.userClaims[hash] = id
+	return id, nil
+}
+func (r *lineTestRepo) MarkUserAlerted(_ context.Context, id int64) error {
+	r.userNotified[id] = true
 	return nil
 }
 func (r *lineTestRepo) DueTransferNotifications(ctx context.Context) ([]LineTransfer, error) {
@@ -133,10 +154,12 @@ func (r *lineTestRepo) Freeze(context.Context, int64, int64, decimal.Decimal) er
 	return nil
 }
 
-type lineTestUsers struct{ UserRepository }
-
-func (lineTestUsers) GetFirstAdmin(context.Context) (*User, error) {
-	return &User{Email: "admin@example.test"}, nil
+func lineAlertSettings() *runtimeSettingRepoStub {
+	settings := newRuntimeSettingRepoStub()
+	settings.values[SettingKeyOpsEmailNotificationConfig] = `{"alert":{"enabled":true,"recipients":[" ops@example.test ","OPS@example.test",""]},"report":{"enabled":true,"recipients":["report@example.test"]}}`
+	settings.values[SettingKeySiteName] = "Example Site"
+	settings.values[SettingKeyFrontendURL] = "https://example.test/"
+	return settings
 }
 
 type lineTestCrypt struct{}
@@ -196,11 +219,14 @@ func TestDedicatedLineExhaustionMail(t *testing.T) {
 	now := time.Now()
 	r := &lineTestRepo{line: &DedicatedLine{UserID: 9, Enabled: true, CheckedAt: &now, KeyTail: "1234", LineSettings: LineSettings{Name: "<example>"}}}
 	mails := 0
-	s := DedicatedLineService{repo: r, users: &UserService{userRepo: lineTestUsers{}}, sendEmail: func(_ context.Context, to, subject, body string) error {
-		require.Equal(t, "admin@example.test", to)
+	s := DedicatedLineService{repo: r, settings: lineAlertSettings(), sendEmail: func(_ context.Context, to, subject, body string) error {
+		require.Equal(t, "ops@example.test", to)
 		require.Contains(t, subject, "已用尽")
 		require.Contains(t, body, "1234")
 		require.Contains(t, body, "&lt;example&gt;")
+		require.Contains(t, body, "$0.00")
+		require.Contains(t, body, "检测时间")
+		require.NotContains(t, body, "站内冻结金额")
 		mails++
 		if mails == 1 {
 			return errors.New("mail unavailable")
@@ -226,20 +252,25 @@ func TestDedicatedLineExhaustionMail(t *testing.T) {
 func TestDedicatedLineTransferEmailRetriesAndIncludesUSDAndUnits(t *testing.T) {
 	r := &lineTestRepo{line: &DedicatedLine{Latest: &LineTransfer{
 		ID: 71, UserID: 9, Email: "customer@example.test", Amount: decimal.RequireFromString("687.50"),
-		CostUnits: 98214286, KeyTail: "7jX8", Status: "pending",
+		CostUnits: 98214286, Name: "A & B", KeyTail: "7jX8", Status: "pending", CreatedAt: time.Now(),
 	}}}
 	mails := 0
 	s := DedicatedLineService{
-		repo:  r,
-		users: &UserService{userRepo: lineTestUsers{}},
+		repo:     r,
+		settings: lineAlertSettings(),
 		sendEmail: func(_ context.Context, to, subject, body string) error {
-			require.Equal(t, "admin@example.test", to)
-			require.Equal(t, "专线余额转移申请待处理", subject)
+			require.Equal(t, "ops@example.test", to)
+			require.Equal(t, "专线余额转移申请 #71 待处理", subject)
 			require.Contains(t, body, "customer@example.test")
 			require.Contains(t, body, "#71")
 			require.Contains(t, body, "$687.50 USD")
-			require.Contains(t, body, "$196.43 USD")
-			require.Contains(t, body, "98214286")
+			require.Contains(t, body, "$196.43")
+			require.Contains(t, body, "98,214,286")
+			require.Contains(t, body, "A &amp; B")
+			require.Contains(t, body, "7jX8")
+			require.Contains(t, body, "Example Site")
+			require.Contains(t, body, `href="https://example.test/admin/users"`)
+			require.Contains(t, body, "确认已转移")
 			mails++
 			if mails == 1 {
 				return errors.New("mail unavailable")
@@ -255,6 +286,67 @@ func TestDedicatedLineTransferEmailRetriesAndIncludesUSDAndUnits(t *testing.T) {
 	require.True(t, r.transferNotified)
 	require.NoError(t, s.notifyTransferRequest(context.Background(), transfer))
 	require.Equal(t, 2, mails)
+}
+
+func TestDedicatedLineAlertRequiresEnabledOpsRecipients(t *testing.T) {
+	for _, raw := range []string{
+		"", "{", `{"alert":{"enabled":false,"recipients":["off@example.test"]}}`,
+		`{"alert":{"enabled":true,"recipients":[" "]}, "report":{"enabled":true,"recipients":["other@example.test"]}}`,
+	} {
+		settings := lineAlertSettings()
+		settings.values[SettingKeyOpsEmailNotificationConfig] = raw
+		r := &lineTestRepo{}
+		s := DedicatedLineService{repo: r, settings: settings, sendEmail: func(context.Context, string, string, string) error {
+			t.Fatal("no fallback or report recipient should receive the alert")
+			return nil
+		}}
+		now := time.Now()
+		require.Error(t, s.notifyTransferRequest(context.Background(), &LineTransfer{ID: 71}))
+		require.Error(t, s.alert(context.Background(), &DedicatedLine{ExhaustedAt: &now}))
+		require.False(t, r.transferNotified)
+		require.False(t, r.notified)
+	}
+}
+
+func TestDedicatedLineAlertUsesCurrentRecipientsAndSendsSeparately(t *testing.T) {
+	settings := lineAlertSettings()
+	settings.values[SettingKeyOpsEmailNotificationConfig] = `{"alert":{"enabled":true,"recipients":["first@example.test","second@example.test"," FIRST@example.test "]}}`
+	r := &lineTestRepo{}
+	var sent []string
+	s := DedicatedLineService{repo: r, settings: settings, sendEmail: func(_ context.Context, to, _, body string) error {
+		sent = append(sent, to)
+		require.NotContains(t, body, "first@example.test")
+		if to == "first@example.test" {
+			return errors.New("SMTP recipient rejected")
+		}
+		return nil
+	}}
+	ctx := context.Background()
+	transfer := &LineTransfer{ID: 1}
+	require.NoError(t, s.notifyTransferRequest(ctx, transfer))
+	require.True(t, r.transferNotified)
+	require.NoError(t, s.notifyTransferRequest(ctx, transfer))
+	settings.values[SettingKeyOpsEmailNotificationConfig] = `{"alert":{"enabled":true,"recipients":["updated@example.test"]}}`
+	now := time.Now()
+	require.NoError(t, s.alert(ctx, &DedicatedLine{ExhaustedAt: &now}))
+	require.Equal(t, []string{"first@example.test", "second@example.test", "updated@example.test"}, sent)
+}
+
+func TestDedicatedLineAlertEscapesDetailsAndOmitsUnsafeLinks(t *testing.T) {
+	mail := transferAlertMail(&LineTransfer{
+		ID: 1, Name: "<b>line</b>", KeyTail: "<&42", Email: "<img>@example.test",
+		Amount: decimal.RequireFromString("0.00001234"), CostUnits: 1,
+	})
+	for _, raw := range []string{"", "javascript:alert(1)", "https://admin@untrusted.test", "https://example.test/?token=secret"} {
+		body, err := mail.render(map[string]string{SettingKeySiteName: "<script>", SettingKeyFrontendURL: raw})
+		require.NoError(t, err)
+		require.NotContains(t, body, "href=")
+		require.NotContains(t, body, "<script>")
+		require.Contains(t, body, "&lt;img&gt;@example.test")
+		require.Contains(t, body, "&lt;&amp;42")
+		require.Contains(t, body, "$0.00001234 USD")
+		require.Contains(t, body, "专线转移申请")
+	}
 }
 
 func TestDedicatedLineTransferQueuesNotificationAfterSuccessfulFreeze(t *testing.T) {

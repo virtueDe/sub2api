@@ -1,5 +1,6 @@
 <template>
-  <BaseDialog show :title="t('dedicatedLine.config')" @close="close">
+  <DedicatedLineUsageImport v-if="importing && config?.enabled" :user="user" :config="config" @close="importing = false" />
+  <BaseDialog v-else show :title="t('dedicatedLine.config')" @close="close">
     <div class="space-y-4 text-sm text-gray-700 dark:text-gray-200">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="break-all font-medium">{{ user.email }} · ID {{ user.id }}</span>
@@ -7,6 +8,9 @@
           {{ t(config?.enabled ? 'dedicatedLine.enabled' : 'dedicatedLine.disabled') }}
         </span>
       </div>
+      <button v-if="config?.enabled" class="btn btn-secondary btn-sm w-full" :disabled="busy" @click="importing = true">
+        <Icon name="upload" size="sm" class="mr-1.5" />{{ t('dedicatedLine.usage.importTitle') }}
+      </button>
       <p v-if="!loaded">{{ t('common.loading') }}</p>
       <template v-else>
         <p v-if="config?.pending" class="rounded-lg bg-amber-50 p-3 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('dedicatedLine.locked') }}</p>
@@ -55,6 +59,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Icon from '@/components/icons/Icon.vue'
+import DedicatedLineUsageImport from './DedicatedLineUsageImport.vue'
 import { dedicatedLineAPI, lineMoney, type LineConfig, type LineDraft, type LinePreview } from '@/api/dedicatedLine'
 import type { AdminUser } from '@/types'
 import { useAppStore } from '@/stores/app'
@@ -64,6 +70,7 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const config = ref<LineConfig | null>(null)
+const importing = ref(false)
 const draft = reactive<LineDraft>({ name: t('dedicatedLine.defaultName'), endpoint: '', key: '', cost_price: '', sale_price: '', revision: 0 })
 const preview = ref<LinePreview | null>(null)
 const error = ref('')
