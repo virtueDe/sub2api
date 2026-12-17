@@ -40,6 +40,11 @@
             {{ t('videoTasks.batchDownloadProgress', batchProgress) }}
           </span>
           <span v-else class="text-sm text-gray-500">{{ t('videoTasks.batchDownloadSelected', { count: chosenDownloads.length }) }}</span>
+          <p v-if="!props.admin" role="note"
+            class="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm leading-5 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
+            <Icon name="clock" size="sm" class="mt-0.5 shrink-0" aria-hidden="true" />
+            {{ t('videoTasks.linkExpiryNotice') }}
+          </p>
         </div>
         <div v-if="batchResult" class="px-4 pb-3 text-sm" role="status">
           <p>{{ t('videoTasks.batchDownloadResult', { success: batchResult.success, failed: batchResult.failed.length }) }}</p>
@@ -182,6 +187,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateTime } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'

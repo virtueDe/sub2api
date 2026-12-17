@@ -31,6 +31,7 @@ export default {
   results: 'Video links',
   download: 'Download video',
   batchDownload: 'Batch download',
+  linkExpiryNotice: 'Video links expire 8 hours after generation. Download your videos to your device as soon as the task is complete.',
   selectDownloadable: 'Select downloadable videos on this page',
   selectDownload: 'Select video {task}',
   batchDownloadSelected: '{count} selected',

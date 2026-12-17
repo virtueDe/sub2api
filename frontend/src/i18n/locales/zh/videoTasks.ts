@@ -31,6 +31,7 @@ export default {
   results: '视频链接',
   download: '下载视频',
   batchDownload: '批量下载',
+  linkExpiryNotice: '视频链接仅在生成后 8 小时内有效，请在任务完成后及时下载到本地。',
   selectDownloadable: '全选本页可下载的视频',
   selectDownload: '选择视频 {task}',
   batchDownloadSelected: '已选 {count} 条',
