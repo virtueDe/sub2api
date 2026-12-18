@@ -39,10 +39,10 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	}
 	get := func() *service.DedicatedLine {
 		t.Helper()
-		l, err := r.Get(ctx, uid)
+		lines, err := r.List(ctx, uid)
 		require.NoError(t, err)
-		require.NotNil(t, l)
-		return l
+		require.Len(t, lines, 1)
+		return lines[0]
 	}
 	compete := func(fn func() error) {
 		t.Helper()
@@ -64,7 +64,7 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 		require.Equal(t, 1, successes)
 	}
 	amount := decimal.RequireFromString("12.34567891")
-	require.ErrorIs(t, r.Freeze(ctx, uid, 1, amount), service.ErrLineChanged)
+	require.ErrorIs(t, r.Freeze(ctx, uid, 1, 1, amount), service.ErrLineChanged)
 	l := &service.DedicatedLine{UserID: uid, KeyDigest: uuid.NewString(), KeyTail: "test", EncryptedKey: "test",
 		LineSettings: service.LineSettings{Name: "test", Endpoint: "https://example.com/api/usage/token/", Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)},
 		Quota:        service.LineQuota{Granted: 5000000, Available: 5000000}}
@@ -73,15 +73,15 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	require.NoError(t, r.Save(ctx, l))
 	require.ErrorIs(t, r.Save(ctx, l), service.ErrLineChanged)
 	l = get()
-	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(1)), service.ErrLineChanged)
+	require.ErrorIs(t, r.Freeze(ctx, uid, l.ID, l.Revision, decimal.NewFromInt(1)), service.ErrLineChanged)
 	exec("UPDATE users SET frozen_balance=2 WHERE id=$1")
-	compete(func() error { return r.Freeze(ctx, uid, l.Revision, amount) })
+	compete(func() error { return r.Freeze(ctx, uid, l.ID, l.Revision, amount) })
 	wallet("0.00000000", "14.34567891")
 	l = get()
 	require.Equal(t, "pending", l.Latest.Status)
 	created := l.Latest
 	require.NotNil(t, created)
-	require.ErrorIs(t, r.Disable(ctx, uid, l.Revision), service.ErrLineChanged)
+	require.ErrorIs(t, r.Disable(ctx, uid, l.ID, l.Revision), service.ErrLineChanged)
 	require.ErrorIs(t, r.Save(ctx, l), service.ErrLineChanged)
 	pending, err := r.Pending(ctx)
 	require.NoError(t, err)
@@ -110,12 +110,12 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, transfersForUser(notifications, uid))
 	exec("UPDATE users SET balance=3 WHERE id=$1")
-	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)), service.ErrLinePending)
+	require.ErrorIs(t, r.Freeze(ctx, uid, l.ID, l.Revision, decimal.NewFromInt(3)), service.ErrLinePending)
 	compete(func() error { _, e := r.Resolve(ctx, l.Latest.ID, admin, true); return e })
 	wallet("3.00000000", "2.00000000")
 	l = get()
 	require.Equal(t, "completed", l.Latest.Status)
-	require.NoError(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)))
+	require.NoError(t, r.Freeze(ctx, uid, l.ID, l.Revision, decimal.NewFromInt(3)))
 	l = get()
 	second := l.Latest
 	require.NotNil(t, second)
@@ -128,12 +128,12 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	_, err = r.Resolve(ctx, l.Latest.ID, admin, false)
 	require.NoError(t, err)
 	wallet("3.00000000", "2.00000000")
-	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)), service.ErrLineChanged)
+	require.ErrorIs(t, r.Freeze(ctx, uid, l.ID, l.Revision, decimal.NewFromInt(3)), service.ErrLineChanged)
 	l = get()
 	require.Equal(t, "returned", l.Latest.Status)
 	ids, err := r.Due(ctx)
 	require.NoError(t, err)
-	require.Contains(t, ids, uid)
+	require.Contains(t, ids, l.ID)
 	claimed, err = r.ClaimCheck(ctx, l)
 	require.NoError(t, err)
 	require.True(t, claimed)
@@ -176,10 +176,10 @@ func TestDedicatedLineTransfersAndAlerts(t *testing.T) {
 	l = get()
 	require.Nil(t, l.ExhaustedAt)
 	require.EqualValues(t, 20, l.Quota.Available)
-	require.NoError(t, r.Disable(ctx, uid, l.Revision))
+	require.NoError(t, r.Disable(ctx, uid, l.ID, l.Revision))
 	l = get()
 	require.False(t, l.Enabled)
-	require.ErrorIs(t, r.Freeze(ctx, uid, l.Revision, decimal.NewFromInt(3)), service.ErrLineChanged)
+	require.ErrorIs(t, r.Freeze(ctx, uid, l.ID, l.Revision, decimal.NewFromInt(3)), service.ErrLineChanged)
 }
 
 func transfersForUser(transfers []service.LineTransfer, userID int64) []service.LineTransfer {
@@ -190,6 +190,115 @@ func transfersForUser(transfers []service.LineTransfer, userID int64) []service.
 		}
 	}
 	return filtered
+}
+
+func TestDedicatedLineMultipleBindingsStayIndependent(t *testing.T) {
+	ctx := context.Background()
+	uid := mustCreateUser(t, testEntClient(t), &service.User{Balance: 12}).ID
+	admin := mustCreateUser(t, testEntClient(t), &service.User{Role: service.RoleAdmin}).ID
+	r := NewDedicatedLineRepository(integrationDB)
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec("DELETE FROM dedicated_line_transfers WHERE user_id=$1", uid)
+		require.NoError(t, err)
+		_, err = integrationDB.Exec("DELETE FROM dedicated_lines WHERE user_id=$1", uid)
+		require.NoError(t, err)
+		_, err = integrationDB.Exec("DELETE FROM users WHERE id IN ($1,$2)", uid, admin)
+		require.NoError(t, err)
+	})
+	for _, name := range []string{"First", "Second"} {
+		require.NoError(t, r.Save(ctx, &service.DedicatedLine{UserID: uid, KeyDigest: uuid.NewString(), KeyTail: name[:4], EncryptedKey: "fixture",
+			LineSettings: service.LineSettings{Name: name, Endpoint: "https://example.test", Cost: decimal.NewFromInt(1), Sale: decimal.NewFromInt(2)},
+			Quota:        service.LineQuota{Granted: 5000000, Available: 1000000}}))
+	}
+	lines, err := r.List(ctx, uid)
+	require.NoError(t, err)
+	require.Len(t, lines, 2)
+	first, second := lines[0], lines[1]
+	get := func(id int64) *service.DedicatedLine {
+		t.Helper()
+		line, err := r.Get(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, line)
+		return line
+	}
+	require.NotEqual(t, first.ID, second.ID)
+	duplicate := *second
+	duplicate.Revision, duplicate.ID, duplicate.KeyDigest = 0, 0, first.KeyDigest
+	require.ErrorIs(t, r.Save(ctx, &duplicate), service.ErrLineDuplicate)
+	second.Name = "Edited second"
+	require.NoError(t, r.Save(ctx, second))
+	second = get(second.ID)
+	require.Equal(t, "First", get(first.ID).Name)
+	require.Equal(t, first.Revision, get(first.ID).Revision)
+	require.ErrorIs(t, r.Disable(ctx, admin, second.ID, second.Revision), service.ErrLineChanged)
+	require.ErrorIs(t, r.Freeze(ctx, uid, second.ID, first.Revision, decimal.NewFromInt(12)), service.ErrLineChanged)
+	require.NoError(t, r.Freeze(ctx, uid, second.ID, second.Revision, decimal.NewFromInt(12)))
+	second = get(second.ID)
+	require.NotNil(t, second.Latest)
+	require.Nil(t, get(first.ID).Latest)
+	notifications, err := r.DueTransferNotifications(ctx)
+	require.NoError(t, err)
+	notifications = transfersForUser(notifications, uid)
+	require.Len(t, notifications, 1)
+	require.Equal(t, second.Name, notifications[0].Name)
+	require.Equal(t, second.KeyTail, notifications[0].KeyTail)
+	require.ErrorIs(t, r.Save(ctx, second), service.ErrLineChanged)
+	require.ErrorIs(t, r.Disable(ctx, uid, second.ID, second.Revision), service.ErrLineChanged)
+	// A pending transfer locks its target, while other bindings remain editable.
+	first.Name = "Edited first"
+	require.NoError(t, r.Save(ctx, first))
+	first = get(first.ID)
+	_, err = integrationDB.Exec("UPDATE users SET balance=3 WHERE id=$1", uid)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.Freeze(ctx, uid, first.ID, first.Revision, decimal.NewFromInt(3)), service.ErrLinePending)
+	require.Equal(t, first.Revision, get(first.ID).Revision)
+	require.NoError(t, r.Disable(ctx, uid, first.ID, first.Revision))
+	_, err = r.Resolve(ctx, second.Latest.ID, admin, false)
+	require.NoError(t, err)
+	second = get(second.ID)
+	require.Equal(t, "returned", second.Latest.Status)
+	require.Equal(t, "15", second.Balance.String())
+	require.False(t, get(first.ID).Enabled)
+	require.NoError(t, r.Save(ctx, get(first.ID)))
+	first = get(first.ID)
+	ids, err := r.Due(ctx)
+	require.NoError(t, err)
+	require.Contains(t, ids, first.ID)
+	require.Contains(t, ids, second.ID)
+	_, err = integrationDB.Exec("UPDATE dedicated_lines SET attempted_at=NULL WHERE user_id=$1", uid)
+	require.NoError(t, err)
+	for _, line := range []*service.DedicatedLine{first, second} {
+		claimed, err := r.ClaimCheck(ctx, line)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, r.RecordCheck(ctx, line, &service.LineQuota{Granted: 5000000}))
+		line = get(line.ID)
+		claimed, err = r.ClaimAlert(ctx, line)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, r.MarkAlerted(ctx, line))
+		claimID, err := r.ClaimUserAlert(ctx, line, "same-recipient", decimal.NewFromInt(5))
+		require.NoError(t, err)
+		require.Positive(t, claimID)
+		require.NoError(t, r.MarkUserAlerted(ctx, claimID))
+	}
+	for _, line := range []*service.DedicatedLine{get(first.ID), get(second.ID)} {
+		claimed, err := r.ClaimAlert(ctx, line)
+		require.NoError(t, err)
+		require.False(t, claimed)
+		id, err := r.ClaimUserAlert(ctx, line, "same-recipient", decimal.NewFromInt(5))
+		require.NoError(t, err)
+		require.Zero(t, id)
+	}
+	first = get(first.ID)
+	require.NoError(t, r.RecordCheck(ctx, first, &service.LineQuota{Granted: 5000000, Available: 2000000}))
+	require.NoError(t, r.RecordCheck(ctx, first, &service.LineQuota{Granted: 5000000}))
+	id, err := r.ClaimUserAlert(ctx, get(first.ID), "same-recipient", decimal.NewFromInt(5))
+	require.NoError(t, err)
+	require.Positive(t, id)
+	id, err = r.ClaimUserAlert(ctx, get(second.ID), "same-recipient", decimal.NewFromInt(5))
+	require.NoError(t, err)
+	require.Zero(t, id)
 }
 
 func TestDedicatedLineUserAlerts(t *testing.T) {
@@ -232,15 +341,15 @@ func TestDedicatedLineUserAlerts(t *testing.T) {
 	require.NoError(t, r.Save(ctx, line))
 	get := func() *service.DedicatedLine {
 		t.Helper()
-		l, err := r.Get(ctx, u.ID)
+		lines, err := r.List(ctx, u.ID)
 		require.NoError(t, err)
-		require.NotNil(t, l)
-		return l
+		require.Len(t, lines, 1)
+		return lines[0]
 	}
 	line = get()
 	ids, err := r.Due(ctx)
 	require.NoError(t, err)
-	require.Contains(t, ids, u.ID)
+	require.Contains(t, ids, line.ID)
 	threshold := decimal.NewFromInt(5)
 	claim := func(l *service.DedicatedLine, hash string) int64 {
 		t.Helper()

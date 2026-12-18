@@ -71,6 +71,7 @@ func (h *DedicatedLineHandler) Mine(c *gin.Context) {
 
 func (h *DedicatedLineHandler) Transfer(c *gin.Context) {
 	var input struct {
+		LineID   int64           `json:"line_id"`
 		Revision int64           `json:"revision"`
 		Balance  decimal.Decimal `json:"balance"`
 	}
@@ -79,7 +80,7 @@ func (h *DedicatedLineHandler) Transfer(c *gin.Context) {
 		return
 	}
 	middleware.SetAuditAction(c, "user.dedicated_line.transfer")
-	lineRespond(c, nil, h.lines.Transfer(c.Request.Context(), id, input.Revision, input.Balance))
+	lineRespond(c, nil, h.lines.Transfer(c.Request.Context(), id, input.LineID, input.Revision, input.Balance))
 }
 
 func (h *DedicatedLineHandler) Admin(c *gin.Context) {
@@ -104,13 +105,14 @@ func (h *DedicatedLineHandler) Configure(c *gin.Context) {
 
 func (h *DedicatedLineHandler) Disable(c *gin.Context) {
 	var input struct {
+		LineID   int64 `json:"line_id"`
 		Revision int64 `json:"revision"`
 	}
 	id := lineID(c)
 	if id == 0 || !lineBody(c, &input) {
 		return
 	}
-	lineRespond(c, nil, h.lines.Disable(c.Request.Context(), id, input.Revision))
+	lineRespond(c, nil, h.lines.Disable(c.Request.Context(), id, input.LineID, input.Revision))
 }
 
 func (h *DedicatedLineHandler) Pending(c *gin.Context) {

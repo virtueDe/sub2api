@@ -25,7 +25,7 @@ var (
 	ErrLineUnavailable = apperrors.NotFound("LINE_NOT_FOUND", "专线未开通")
 	ErrLineChanged     = apperrors.Conflict("LINE_CHANGED", "专线配置、余额或转移状态已变化，请刷新后重试")
 	ErrLinePending     = apperrors.Conflict("LINE_PENDING", "存在待处理的专线转移申请，请先处理")
-	ErrLineDuplicate   = apperrors.Conflict("LINE_DUPLICATE", "此 Key 已绑定其他用户")
+	ErrLineDuplicate   = apperrors.Conflict("LINE_DUPLICATE", "此 Key 已绑定其他专线")
 	errLineQuery       = apperrors.ServiceUnavailable("LINE_QUERY_FAILED", "专线查询失败，请检查地址、Key 和额度接口")
 	errLineConfig      = apperrors.BadRequest("LINE_INVALID", "请检查专线名称、HTTPS 地址、Key、额度接口和单价")
 )
@@ -33,8 +33,9 @@ var (
 type DedicatedLineRepository interface {
 	LineUsageRepository
 	Get(context.Context, int64) (*DedicatedLine, error)
+	List(context.Context, int64) ([]*DedicatedLine, error)
 	Save(context.Context, *DedicatedLine) error
-	Disable(context.Context, int64, int64) error
+	Disable(context.Context, int64, int64, int64) error
 	Due(context.Context) ([]int64, error)
 	ClaimCheck(context.Context, *DedicatedLine) (bool, error)
 	RecordCheck(context.Context, *DedicatedLine, *LineQuota) error
@@ -43,7 +44,7 @@ type DedicatedLineRepository interface {
 	LineNotifyUser(context.Context, int64) (*User, error)
 	ClaimUserAlert(context.Context, *DedicatedLine, string, decimal.Decimal) (int64, error)
 	MarkUserAlerted(context.Context, int64) error
-	Freeze(context.Context, int64, int64, decimal.Decimal) error
+	Freeze(context.Context, int64, int64, int64, decimal.Decimal) error
 	DueTransferNotifications(context.Context) ([]LineTransfer, error)
 	ClaimTransferNotification(context.Context, int64) (bool, error)
 	MarkTransferNotified(context.Context, int64) error
@@ -61,7 +62,8 @@ type LineSettings struct {
 
 type LineInput struct {
 	LineSettings
-	Key string `json:"key"`
+	LineID int64  `json:"line_id"`
+	Key    string `json:"key"`
 }
 
 type LineQuota struct {
@@ -99,6 +101,7 @@ type DedicatedLine struct {
 
 type LineAdminView struct {
 	LineSettings
+	ID      int64  `json:"id"`
 	KeyTail string `json:"key_tail"`
 	Enabled bool   `json:"enabled"`
 	Pending bool   `json:"pending"`
@@ -112,14 +115,17 @@ type LineSaleQuota struct {
 }
 
 type LineUserView struct {
-	Name      string          `json:"name"`
-	KeyTail   string          `json:"key_tail"`
-	Revision  int64           `json:"revision"`
-	Quota     *LineSaleQuota  `json:"quota,omitempty"`
-	CheckedAt *time.Time      `json:"checked_at,omitempty"`
-	Failed    bool            `json:"failed"`
-	Balance   decimal.Decimal `json:"balance"`
-	Latest    *LineTransfer   `json:"latest,omitempty"`
+	ID        int64            `json:"id"`
+	Name      string           `json:"name"`
+	KeyTail   string           `json:"key_tail"`
+	SalePrice decimal.Decimal  `json:"sale_price"`
+	Estimated *decimal.Decimal `json:"estimated_count,omitempty"`
+	Revision  int64            `json:"revision"`
+	Quota     *LineSaleQuota   `json:"quota,omitempty"`
+	CheckedAt *time.Time       `json:"checked_at,omitempty"`
+	Failed    bool             `json:"failed"`
+	Balance   decimal.Decimal  `json:"balance"`
+	Latest    *LineTransfer    `json:"latest,omitempty"`
 }
 
 type LinePreview struct {
@@ -142,10 +148,16 @@ func (l *DedicatedLine) userView() *LineUserView {
 	if l == nil || !l.Enabled {
 		return nil
 	}
-	v := &LineUserView{Name: l.Name, KeyTail: l.KeyTail, Revision: l.Revision, Balance: l.Balance, CheckedAt: l.CheckedAt, Failed: l.Failed}
+	v := &LineUserView{ID: l.ID, Name: l.Name, KeyTail: l.KeyTail, SalePrice: l.Sale, Revision: l.Revision, Balance: l.Balance, CheckedAt: l.CheckedAt, Failed: l.Failed}
 	if l.CheckedAt != nil {
 		q := l.saleQuota()
 		v.Quota = &q
+		if !l.Quota.Unlimited {
+			// Equivalent to remaining retail credit / retail unit price, using
+			// unrounded quota so rounding cannot add a whole image.
+			count, _ := decimal.NewFromInt(l.Quota.Available).QuoRem(l.Cost.Mul(decimal.NewFromInt(DedicatedLineUnitsPerDollar)), 0)
+			v.Estimated = &count
+		}
 	}
 	if t := l.Latest; t != nil {
 		v.Latest = &LineTransfer{ID: t.ID, Status: t.Status, Amount: t.Amount, CreatedAt: t.CreatedAt, ProcessedAt: t.ProcessedAt}
@@ -187,16 +199,20 @@ func (s *DedicatedLineService) Stop() {
 	<-s.transferNotifyDone
 }
 
-func (s *DedicatedLineService) Admin(ctx context.Context, userID int64) (*LineAdminView, error) {
-	l, err := s.repo.Get(ctx, userID)
-	if err != nil || l == nil {
+func (s *DedicatedLineService) Admin(ctx context.Context, userID int64) ([]LineAdminView, error) {
+	lines, err := s.repo.List(ctx, userID)
+	if err != nil {
 		return nil, err
 	}
-	return &LineAdminView{LineSettings: l.LineSettings, KeyTail: l.KeyTail, Enabled: l.Enabled, Pending: l.Latest != nil && l.Latest.Status == "pending"}, nil
+	views := make([]LineAdminView, 0, len(lines))
+	for _, l := range lines {
+		views = append(views, LineAdminView{LineSettings: l.LineSettings, ID: l.ID, KeyTail: l.KeyTail, Enabled: l.Enabled, Pending: l.Latest != nil && l.Latest.Status == "pending"})
+	}
+	return views, nil
 }
 
-func (s *DedicatedLineService) Disable(ctx context.Context, userID, revision int64) error {
-	return s.repo.Disable(ctx, userID, revision)
+func (s *DedicatedLineService) Disable(ctx context.Context, userID, lineID, revision int64) error {
+	return s.repo.Disable(ctx, userID, lineID, revision)
 }
 
 func lineEndpoint(raw string) (string, error) {
@@ -220,7 +236,7 @@ func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in L
 	priceOK := func(p decimal.Decimal) bool {
 		return p.IsPositive() && p.Exponent() >= -8 && p.Exponent() <= 11 && p.LessThan(decimal.New(1, 12))
 	}
-	if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || !priceOK(in.Cost) || !priceOK(in.Sale) || len(in.Endpoint) > 1024 {
+	if in.LineID < 0 || in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || !priceOK(in.Cost) || !priceOK(in.Sale) || len(in.Endpoint) > 1024 {
 		return nil, errLineConfig
 	}
 	ep, err := lineEndpoint(in.Endpoint)
@@ -228,14 +244,20 @@ func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in L
 		return nil, err
 	}
 	in.Endpoint = ep
-	old, err := s.repo.Get(ctx, userID)
-	if err != nil {
-		return nil, err
+	var old *DedicatedLine
+	if in.LineID > 0 {
+		old, err = s.repo.Get(ctx, in.LineID)
+		if err != nil {
+			return nil, err
+		}
+		if old == nil || old.UserID != userID {
+			return nil, ErrLineUnavailable
+		}
 	}
 	if (old == nil && in.Revision != 0) || (old != nil && in.Revision != old.Revision) {
 		return nil, ErrLineChanged
 	}
-	l := &DedicatedLine{LineSettings: in.LineSettings, UserID: userID, Enabled: true}
+	l := &DedicatedLine{LineSettings: in.LineSettings, ID: in.LineID, UserID: userID, Enabled: true}
 	if in.Key == "" {
 		// A stored key must never be forwarded to a new origin on an edit/test.
 		if old == nil || old.Endpoint != ep {
@@ -338,22 +360,36 @@ func (s *DedicatedLineService) query(ctx context.Context, l *DedicatedLine) (*Li
 	return decodeLineQuota(res.Body)
 }
 
-func (s *DedicatedLineService) Mine(ctx context.Context, userID int64) (*LineUserView, error) {
-	l, err := s.repo.Get(ctx, userID)
-	if err != nil || l == nil || !l.Enabled {
+func (s *DedicatedLineService) Mine(ctx context.Context, userID int64) ([]LineUserView, error) {
+	lines, err := s.repo.List(ctx, userID)
+	if err != nil {
 		return nil, err
 	}
-	// A shared database claim coalesces dashboard refreshes and background checks.
-	if l.CheckedAt == nil || time.Since(*l.CheckedAt) > 30*time.Second {
-		if err = s.refresh(ctx, l); err != nil && !errors.Is(err, errLineQuery) {
-			return nil, err
+	for _, l := range lines {
+		if !l.Enabled {
+			continue
 		}
-		l, err = s.repo.Get(ctx, userID)
-		if err != nil {
-			return nil, err
+		// A shared database claim coalesces dashboard refreshes and background checks.
+		if l.CheckedAt == nil || time.Since(*l.CheckedAt) > 30*time.Second {
+			if err = s.refresh(ctx, l); err != nil && !errors.Is(err, errLineQuery) {
+				return nil, err
+			}
 		}
 	}
-	return l.userView(), nil
+	lines, err = s.repo.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]LineUserView, 0, len(lines))
+	for _, l := range lines {
+		if !l.Enabled {
+			continue
+		}
+		if view := l.userView(); view != nil {
+			views = append(views, *view)
+		}
+	}
+	return views, nil
 }
 
 func (s *DedicatedLineService) refresh(ctx context.Context, l *DedicatedLine) error {
@@ -368,11 +404,11 @@ func (s *DedicatedLineService) refresh(ctx context.Context, l *DedicatedLine) er
 	return queryErr
 }
 
-func (s *DedicatedLineService) Transfer(ctx context.Context, userID, revision int64, amount decimal.Decimal) error {
-	if revision <= 0 || !amount.IsPositive() || amount.Exponent() < -8 || amount.Exponent() > 11 {
+func (s *DedicatedLineService) Transfer(ctx context.Context, userID, lineID, revision int64, amount decimal.Decimal) error {
+	if lineID <= 0 || revision <= 0 || !amount.IsPositive() || amount.Exponent() < -8 || amount.Exponent() > 11 {
 		return ErrLineChanged
 	}
-	if err := s.repo.Freeze(ctx, userID, revision, amount); err != nil {
+	if err := s.repo.Freeze(ctx, userID, lineID, revision, amount); err != nil {
 		return err
 	}
 	s.invalidate(ctx, userID)

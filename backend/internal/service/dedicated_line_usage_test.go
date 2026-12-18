@@ -62,15 +62,20 @@ func TestDedicatedLineUsageRejectInvalidFiles(t *testing.T) {
 
 func TestDedicatedLineUsageReceiptIsBoundToPreview(t *testing.T) {
 	ctx := context.Background()
-	repo := &lineTestRepo{line: &DedicatedLine{ID: 5, UserID: 8, Enabled: true, KeyDigest: "abc", LineSettings: LineSettings{Revision: 1}}}
+	repo := &lineTestRepo{
+		line:       &DedicatedLine{ID: 5, UserID: 8, Enabled: true, KeyDigest: "abc", LineSettings: LineSettings{Revision: 1}},
+		extraLines: []*DedicatedLine{{ID: 6, UserID: 8, Enabled: true, KeyDigest: "def", LineSettings: LineSettings{Revision: 1}}},
+	}
 	s := &DedicatedLineService{repo: repo, crypt: lineTestCrypt{}}
 	in := usageUpload()
+	in.LineID = 5
 	_, err := s.ImportUsage(ctx, in)
 	require.ErrorIs(t, err, errUsagePreview)
 	p, err := s.PreviewUsage(ctx, in)
 	require.NoError(t, err)
 	in.PreviewToken = p.PreviewToken
 	for _, change := range []func(*LineUsageUpload){
+		func(v *LineUsageUpload) { v.LineID = 6 },
 		func(v *LineUsageUpload) { v.AdminID++ },
 		func(v *LineUsageUpload) { v.File = []byte(strings.Replace(string(in.File), "4224", "4225", 1)) },
 		func(v *LineUsageUpload) { v.Start = "2026-12-10 00:00:00" },
@@ -81,6 +86,12 @@ func TestDedicatedLineUsageReceiptIsBoundToPreview(t *testing.T) {
 		_, err = s.ImportUsage(ctx, altered)
 		require.ErrorIs(t, err, errUsagePreview)
 	}
+	foreign := in
+	foreign.UserID++
+	_, err = s.PreviewUsage(ctx, foreign)
+	require.ErrorIs(t, err, ErrLineUnavailable)
+	_, err = s.ImportUsage(ctx, foreign)
+	require.ErrorIs(t, err, ErrLineUnavailable)
 	repo.line.KeyDigest = "replacement"
 	_, err = s.ImportUsage(ctx, in)
 	require.ErrorIs(t, err, errUsagePreview)

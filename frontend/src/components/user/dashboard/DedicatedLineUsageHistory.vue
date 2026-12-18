@@ -16,7 +16,7 @@
           <span class="font-medium">{{ t('dedicatedLine.usage.period') }}</span>
           <select v-model="selected" class="input tabular-nums" :disabled="busy" @change="loadPage(1)">
             <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-              {{ batch.start }} — {{ batch.end }} · {{ t('dedicatedLine.usage.count', { count: batch.count.toLocaleString() }) }} · #{{ batch.id }}
+              {{ batch.line_name }} · {{ batch.start }} — {{ batch.end }} · {{ t('dedicatedLine.usage.count', { count: batch.count.toLocaleString() }) }} · #{{ batch.id }}
             </option>
           </select>
         </label>
@@ -48,7 +48,7 @@ import type { MyLine } from '@/api/dedicatedLine'
 import { lineUsageAPI, type LineUsageBatch, type LineUsageRecord } from '@/api/dedicatedLineUsage'
 import { formatDateTime } from '@/utils/format'
 
-defineProps<{ line: MyLine }>()
+const props = defineProps<{ line: MyLine }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const batches = shallowRef<LineUsageBatch[]>([])
@@ -66,7 +66,7 @@ async function loadBatches() {
   error.value = ''
   rows.value = []
   try {
-    batches.value = await lineUsageAPI.batches()
+    batches.value = (await lineUsageAPI.batches()).filter(batch => batch.line_id === props.line.id)
     selected.value = batches.value[0]?.id
     if (selected.value) await loadPage(1)
   } catch {

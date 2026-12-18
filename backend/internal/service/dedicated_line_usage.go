@@ -55,6 +55,8 @@ type LineUsageRecord struct {
 
 type LineUsageBatch struct {
 	ID         int64      `json:"id,omitempty"`
+	LineID     int64      `json:"line_id,omitempty"`
+	LineName   string     `json:"line_name,omitempty"`
 	TokenName  string     `json:"token_name"`
 	Start      string     `json:"start"`
 	End        string     `json:"end"`
@@ -69,9 +71,9 @@ type LineUsageImport struct {
 }
 
 type LineUsageUpload struct {
-	AdminID, UserID, Revision int64
-	Start, End, PreviewToken  string
-	File                      []byte
+	AdminID, UserID, LineID, Revision int64
+	Start, End, PreviewToken          string
+	File                              []byte
 }
 
 func invalidUsage(message string) error {
@@ -186,11 +188,11 @@ func parseLineUsage(in LineUsageUpload) (*LineUsageImport, error) {
 // A short-lived sealed receipt binds confirmation to the exact file, account,
 // operator and binding shown in the preview. No drafts or raw files are saved.
 func (s *DedicatedLineService) prepareLineUsage(ctx context.Context, in LineUsageUpload) (*DedicatedLine, *LineUsageImport, string, error) {
-	l, err := s.repo.Get(ctx, in.UserID)
+	l, err := s.repo.Get(ctx, in.LineID)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if l == nil || !l.Enabled {
+	if l == nil || l.UserID != in.UserID || !l.Enabled {
 		return nil, nil, "", ErrLineUnavailable
 	}
 	if l.Revision != in.Revision || in.AdminID <= 0 {

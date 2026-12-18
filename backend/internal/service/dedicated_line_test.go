@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -32,9 +33,10 @@ func TestDedicatedLineKeyOnly(t *testing.T) {
 	require.Equal(t, "11.4", view.Quota.Remaining.String())
 	encoded, err := json.Marshal(view)
 	require.NoError(t, err)
-	for _, s := range []string{"user_quota", "999000000", "888000000", "endpoint", "encrypted", "hidden", "cost", "sale_price", "digest", "3800000"} {
+	for _, s := range []string{"user_quota", "999000000", "888000000", "endpoint", "encrypted", "hidden", "cost_price", "digest", "3800000"} {
 		require.NotContains(t, string(encoded), s)
 	}
+	require.Contains(t, string(encoded), `"sale_price":"3"`)
 }
 
 func TestDedicatedLineQuotaRejectsMissingOrInvalid(t *testing.T) {
@@ -62,10 +64,12 @@ func TestDedicatedLineQuotaRejectsMissingOrInvalid(t *testing.T) {
 type lineTestRepo struct {
 	DedicatedLineRepository
 	line              *DedicatedLine
+	extraLines        []*DedicatedLine
 	notifyUser        *User
 	userClaims        map[string]int64
 	userNotified      map[int64]bool
-	claimed, notified bool
+	claimed           map[int64]bool
+	notified          map[int64]bool
 	transferClaimed   bool
 	transferNotified  bool
 	notificationStart chan struct{}
@@ -74,31 +78,59 @@ type lineTestRepo struct {
 }
 
 func (r *lineTestRepo) Get(_ context.Context, id int64) (*DedicatedLine, error) {
-	if r.line != nil && r.line.UserID == id {
+	if r.line != nil && r.line.ID == id {
 		return r.line, nil
+	}
+	for _, line := range r.extraLines {
+		if line.ID == id {
+			return line, nil
+		}
 	}
 	return nil, nil
 }
 func (r *lineTestRepo) Save(_ context.Context, l *DedicatedLine) error {
+	if l.ID == 0 {
+		l.ID = 1
+		l.Revision = 1
+	}
 	r.line = l
 	return nil
 }
+func (r *lineTestRepo) List(_ context.Context, userID int64) ([]*DedicatedLine, error) {
+	lines := make([]*DedicatedLine, 0, 1+len(r.extraLines))
+	if r.line != nil && r.line.UserID == userID {
+		lines = append(lines, r.line)
+	}
+	for _, line := range r.extraLines {
+		if line.UserID == userID {
+			lines = append(lines, line)
+		}
+	}
+	return lines, nil
+}
 func (r *lineTestRepo) ClaimCheck(context.Context, *DedicatedLine) (bool, error) { return false, nil }
-func (r *lineTestRepo) ClaimAlert(context.Context, *DedicatedLine) (bool, error) {
-	if r.claimed {
+func (r *lineTestRepo) ClaimAlert(_ context.Context, l *DedicatedLine) (bool, error) {
+	if r.claimed[l.ID] {
 		return false, nil
 	}
-	r.claimed = true
+	if r.claimed == nil {
+		r.claimed = make(map[int64]bool)
+	}
+	r.claimed[l.ID] = true
 	return true, nil
 }
-func (r *lineTestRepo) MarkAlerted(context.Context, *DedicatedLine) error {
-	r.notified = true
+func (r *lineTestRepo) MarkAlerted(_ context.Context, l *DedicatedLine) error {
+	if r.notified == nil {
+		r.notified = make(map[int64]bool)
+	}
+	r.notified[l.ID] = true
 	return nil
 }
 func (r *lineTestRepo) LineNotifyUser(context.Context, int64) (*User, error) {
 	return r.notifyUser, nil
 }
 func (r *lineTestRepo) ClaimUserAlert(_ context.Context, l *DedicatedLine, hash string, _ decimal.Decimal) (int64, error) {
+	hash = fmt.Sprintf("%d:%s", l.ID, hash)
 	if l.Quota.Available == 0 {
 		hash += ":empty"
 	}
@@ -150,7 +182,7 @@ func (r *lineTestRepo) Due(context.Context) ([]int64, error) {
 	}
 	return nil, nil
 }
-func (r *lineTestRepo) Freeze(context.Context, int64, int64, decimal.Decimal) error {
+func (r *lineTestRepo) Freeze(context.Context, int64, int64, int64, decimal.Decimal) error {
 	return nil
 }
 
@@ -194,6 +226,8 @@ func TestDedicatedLineConfigurationAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "1234", r.line.KeyTail)
 	require.NotEqual(t, input.Key, r.line.EncryptedKey)
+	input.LineID = r.line.ID
+	input.Revision = r.line.Revision
 	input.Key = ""
 	_, err = s.Configure(ctx, 42, input, false)
 	require.NoError(t, err)
@@ -207,17 +241,71 @@ func TestDedicatedLineConfigurationAndIsolation(t *testing.T) {
 	}
 	other, err := s.Mine(ctx, 43)
 	require.NoError(t, err)
-	require.Nil(t, other)
+	require.Empty(t, other)
 	r.line.Enabled = false
 	disabled, err := s.Mine(ctx, 42)
 	require.NoError(t, err)
-	require.Nil(t, disabled)
+	require.Empty(t, disabled)
 	require.Equal(t, 3, calls)
+}
+
+func TestDedicatedLineMineListsEachLineAndEstimatesFromItsPrice(t *testing.T) {
+	now := time.Now()
+	r := &lineTestRepo{
+		line: &DedicatedLine{ID: 11, UserID: 42, Enabled: true, CheckedAt: &now,
+			LineSettings: LineSettings{Cost: decimal.NewFromInt(1), Sale: decimal.NewFromInt(4)}, Quota: LineQuota{Available: 1200000}},
+		extraLines: []*DedicatedLine{
+			{ID: 12, UserID: 42, Enabled: true, CheckedAt: &now,
+				LineSettings: LineSettings{Cost: decimal.RequireFromString("0.25"), Sale: decimal.RequireFromString("0.7")}, Quota: LineQuota{Available: 500000}},
+			{ID: 13, UserID: 42, Enabled: false},
+			{ID: 14, UserID: 43, Enabled: true},
+		},
+	}
+	s := DedicatedLineService{repo: r}
+	lines, err := s.Mine(context.Background(), 42)
+	require.NoError(t, err)
+	require.Len(t, lines, 2)
+	require.EqualValues(t, 11, lines[0].ID)
+	require.Equal(t, "4", lines[0].SalePrice.String())
+	require.Equal(t, "2", lines[0].Estimated.String())
+	require.EqualValues(t, 12, lines[1].ID)
+	require.Equal(t, "0.7", lines[1].SalePrice.String())
+	require.Equal(t, "4", lines[1].Estimated.String())
+}
+
+func TestDedicatedLineEstimatedImages(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name, cost, want string
+		available        int64
+	}{
+		{"fractional image", "2", "3", 3800000},
+		{"empty", "0.01", "0", 0},
+		{"just below one image", "0.00000003", "66", 1},
+		{"large count remains exact", "0.00000001", "1844674407370955161400", 9223372036854775807},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			line := DedicatedLine{Enabled: true, CheckedAt: &now,
+				LineSettings: LineSettings{Cost: decimal.RequireFromString(tt.cost), Sale: decimal.NewFromInt(3)},
+				Quota:        LineQuota{Available: tt.available}}
+			view := line.userView()
+			require.NotNil(t, view.Estimated)
+			require.Equal(t, tt.want, view.Estimated.String())
+			data, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.Contains(t, string(data), `"estimated_count":"`+tt.want+`"`)
+			line.CheckedAt = nil
+			require.Nil(t, line.userView().Estimated)
+			line.CheckedAt = &now
+			line.Quota.Unlimited = true
+			require.Nil(t, line.userView().Estimated)
+		})
+	}
 }
 
 func TestDedicatedLineExhaustionMail(t *testing.T) {
 	now := time.Now()
-	r := &lineTestRepo{line: &DedicatedLine{UserID: 9, Enabled: true, CheckedAt: &now, KeyTail: "1234", LineSettings: LineSettings{Name: "<example>"}}}
+	r := &lineTestRepo{line: &DedicatedLine{ID: 9, UserID: 9, Enabled: true, CheckedAt: &now, KeyTail: "1234", LineSettings: LineSettings{Name: "<example>"}}}
 	mails := 0
 	s := DedicatedLineService{repo: r, settings: lineAlertSettings(), sendEmail: func(_ context.Context, to, subject, body string) error {
 		require.Equal(t, "ops@example.test", to)
@@ -240,11 +328,11 @@ func TestDedicatedLineExhaustionMail(t *testing.T) {
 	r.line.Failed = false
 	r.line.ExhaustedAt = &now
 	require.Error(t, s.monitor(ctx, 9))
-	require.False(t, r.notified)
-	r.claimed = false    // simulate expiry of the failed delivery lease
-	r.line.Failed = true // later query failure must not erase confirmed exhaustion
+	require.False(t, r.notified[r.line.ID])
+	delete(r.claimed, r.line.ID) // simulate expiry of the failed delivery lease
+	r.line.Failed = true         // later query failure must not erase confirmed exhaustion
 	require.NoError(t, s.monitor(ctx, 9))
-	require.True(t, r.notified)
+	require.True(t, r.notified[r.line.ID])
 	require.NoError(t, s.monitor(ctx, 9))
 	require.Equal(t, 2, mails)
 }
@@ -304,7 +392,7 @@ func TestDedicatedLineAlertRequiresEnabledOpsRecipients(t *testing.T) {
 		require.Error(t, s.notifyTransferRequest(context.Background(), &LineTransfer{ID: 71}))
 		require.Error(t, s.alert(context.Background(), &DedicatedLine{ExhaustedAt: &now}))
 		require.False(t, r.transferNotified)
-		require.False(t, r.notified)
+		require.Empty(t, r.notified)
 	}
 }
 
@@ -353,7 +441,7 @@ func TestDedicatedLineTransferQueuesNotificationAfterSuccessfulFreeze(t *testing
 	r := &lineTestRepo{}
 	wake := make(chan struct{}, 1)
 	s := DedicatedLineService{repo: r, users: &UserService{}, transferNotifyWake: wake}
-	require.NoError(t, s.Transfer(context.Background(), 9, 3, decimal.NewFromInt(5)))
+	require.NoError(t, s.Transfer(context.Background(), 9, 4, 3, decimal.NewFromInt(5)))
 	select {
 	case <-wake:
 	default:

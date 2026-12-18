@@ -16,13 +16,13 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: object)
 const global = { stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' }, ConfirmDialog: true, Pagination: true } }
 
 const user = { id: 19, email: 'target@example.test' } as AdminUser
-const config = { name: 'A', enabled: true, revision: 2, key_tail: '4321', cost_price: '1', sale_price: '2', endpoint: 'https://example.test', pending: false }
+const config = { id: 5, name: 'A', enabled: true, revision: 2, key_tail: '4321', cost_price: '1', sale_price: '2', endpoint: 'https://example.test', pending: false }
 const row = {
   used_at: '2026-12-17 15:05:30', type: '消耗', model: 'demo-model', group: 'demo-group', stream: false,
   input_tokens: 92, output_tokens: 4224, cache_read: 0, cache_write: 0, duration: '86s', details: '大小 2048x2048, 品质 max',
   request_id: 'request-1', ip: '192.0.2.1', fee: 'SECRET_FEE'
 }
-const batch = { id: 5, token_name: 'demo-token', start: '2026-12-11 00:00:00', end: '2026-12-17 23:59:59', count: 21, imported_at: '2026-12-18T00:00:00Z' }
+const batch = { id: 5, line_id: 5, line_name: 'A', token_name: 'demo-token', start: '2026-12-11 00:00:00', end: '2026-12-17 23:59:59', count: 21, imported_at: '2026-12-18T00:00:00Z' }
 const preview = { ...batch, preview_token: 'receipt', records: Array.from({ length: 21 }, (_, i) => ({ ...row, request_id: String(i), model: 'model-' + i })) }
 const button = (w: ReturnType<typeof mount>, key: string) => w.findAll('button').find(el => el.text().includes(key))!
 
@@ -30,11 +30,11 @@ describe('dedicated line usage publication', () => {
   beforeEach(() => { vi.resetAllMocks() })
 
   it('opens for an enabled line, previews all pages, checks ownership and submits exactly once', async () => {
-    api.get.mockResolvedValue({ data: config })
+    api.get.mockResolvedValue({ data: [{ ...config, id: 4, name: 'First' }, config] })
     api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: batch })
     const w = mount(DedicatedLineModal, { props: { user }, global })
     await flushPromises()
-    await button(w, 'usage.importTitle').trigger('click')
+    await w.findAll('article')[1].findAll('button').find(el => el.text().includes('usage.importTitle'))!.trigger('click')
     const input = w.get('input[type=file]')
     const file = new File(['example'], 'usage-logs-20261211-20261217.csv')
     Object.defineProperty(input.element, 'files', { value: [file] })
@@ -47,6 +47,7 @@ describe('dedicated line usage publication', () => {
     expect(form.get('start')).toBe(batch.start)
     expect(form.get('end')).toBe(batch.end)
     expect(form.get('revision')).toBe('2')
+    expect(form.get('line_id')).toBe('5')
     expect(form.has('preview_token')).toBe(false)
     expect(w.text()).toContain('demo-token')
     expect(w.text()).toContain(user.email)
@@ -97,7 +98,7 @@ describe('dedicated line usage publication', () => {
   })
 
   it('shows only published batches, changes pages and periods and never renders cost fields', async () => {
-    api.get.mockResolvedValueOnce({ data: { ...config, balance: '0' } })
+    api.get.mockResolvedValueOnce({ data: [{ ...config, balance: '0', id: 5, sale_price: '2' }] })
       .mockResolvedValueOnce({ data: [batch, { ...batch, id: 4, token_name: 'other', count: 1 }] })
       .mockResolvedValueOnce({ data: { page: 1, items: [row] } })
       .mockResolvedValueOnce({ data: { page: 2, items: [{ ...row, model: 'page-two' }] } })
@@ -134,6 +135,18 @@ describe('dedicated line usage publication', () => {
     await flushPromises()
     expect(w.get('[role=alert]').text()).toContain('dedicatedLine.loadFailed')
     expect(w.find('table').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('only shows batches belonging to the selected line', async () => {
+    api.get.mockResolvedValueOnce({ data: [
+      { ...batch, id: 99, line_id: 6, line_name: 'Other line' }, batch
+    ] }).mockResolvedValueOnce({ data: { page: 1, items: [row] } })
+    const w = mount(DedicatedLineUsageHistory, { props: { line: { ...config, balance: '0', failed: false, sale_price: '2' } }, global })
+    await flushPromises()
+    expect(w.findAll('option')).toHaveLength(1)
+    expect(w.text()).not.toContain('Other line')
+    expect(api.get).toHaveBeenLastCalledWith('/user/dedicated-line/usage/5', { params: { page: 1, page_size: 20 } })
     w.unmount()
   })
 })

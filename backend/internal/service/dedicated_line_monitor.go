@@ -22,13 +22,13 @@ func (s *DedicatedLineService) run(ctx context.Context) {
 		}
 		var batch errgroup.Group
 		batch.SetLimit(4)
-		for _, userID := range ids {
+		for _, lineID := range ids {
 			if ctx.Err() != nil {
 				break
 			}
 			batch.Go(func() error {
-				if err := s.monitor(ctx, userID); err != nil && ctx.Err() == nil {
-					slog.Warn("dedicated line check failed", "user_id", userID, "error", err)
+				if err := s.monitor(ctx, lineID); err != nil && ctx.Err() == nil {
+					slog.Warn("dedicated line check failed", "line_id", lineID, "error", err)
 				}
 				return nil
 			})
@@ -57,15 +57,15 @@ func (s *DedicatedLineService) runTransferNotifications(ctx context.Context) {
 	}
 }
 
-func (s *DedicatedLineService) monitor(ctx context.Context, userID int64) error {
-	l, err := s.repo.Get(ctx, userID)
+func (s *DedicatedLineService) monitor(ctx context.Context, lineID int64) error {
+	l, err := s.repo.Get(ctx, lineID)
 	if err != nil || l == nil || !l.Enabled {
 		return err
 	}
 	// A failed check cannot create a zero event or cancel an already observed
 	// one. Keep delivery retries independent of subsequent query failures.
 	checkErr := s.refresh(ctx, l)
-	l, err = s.repo.Get(ctx, userID)
+	l, err = s.repo.Get(ctx, lineID)
 	if err != nil || l == nil || !l.Enabled || l.CheckedAt == nil {
 		return errors.Join(checkErr, err)
 	}

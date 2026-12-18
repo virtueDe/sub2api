@@ -42,6 +42,12 @@ func lineUsageUpload(c *gin.Context) (service.LineUsageUpload, bool) {
 	in.Start = c.PostForm("start")
 	in.End = c.PostForm("end")
 	in.PreviewToken = c.PostForm("preview_token")
+	lineID, err := strconv.ParseInt(c.PostForm("line_id"), 10, 64)
+	if err != nil || lineID <= 0 {
+		response.BadRequest(c, "请重新选择专线")
+		return in, false
+	}
+	in.LineID = lineID
 	revision, err := strconv.ParseInt(c.PostForm("revision"), 10, 64)
 	if err != nil || revision <= 0 {
 		response.BadRequest(c, "请重新打开专线配置")

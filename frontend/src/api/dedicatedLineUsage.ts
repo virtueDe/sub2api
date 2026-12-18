@@ -26,6 +26,8 @@ interface LineUsagePeriod {
 
 export interface LineUsageBatch extends LineUsagePeriod {
   id: number
+  line_id: number
+  line_name: string
   imported_at: string
 }
 
@@ -36,6 +38,7 @@ export interface LineUsagePreview extends LineUsagePeriod {
 
 export interface LineUsageUpload {
   file: File
+  line_id: number
   start: string
   end: string
   revision: number
@@ -44,6 +47,7 @@ export interface LineUsageUpload {
 async function uploadUsage<T>(id: number, data: LineUsageUpload, action: 'preview' | 'import', token?: string) {
   const form = new FormData()
   form.append('file', data.file)
+  form.append('line_id', String(data.line_id))
   form.append('start', data.start)
   form.append('end', data.end)
   form.append('revision', String(data.revision))

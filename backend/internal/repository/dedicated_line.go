@@ -17,23 +17,23 @@ func NewDedicatedLineRepository(db *sql.DB) service.DedicatedLineRepository {
 	return &dedicatedLineRepository{db: db}
 }
 
-func (r *dedicatedLineRepository) Get(ctx context.Context, userID int64) (*service.DedicatedLine, error) {
-	l := &service.DedicatedLine{UserID: userID}
-	var t service.LineTransfer
-	err := r.db.QueryRowContext(ctx, `SELECT l.id,l.name,l.endpoint,l.encrypted_key,l.key_digest,l.key_tail,
+const dedicatedLineSelect = `SELECT l.id,l.user_id,l.name,l.endpoint,l.encrypted_key,l.key_digest,l.key_tail,
  l.cost_price,l.sale_price,l.revision,l.enabled,l.checked_at,l.query_failed,l.exhausted_at,
  COALESCE(l.granted,0),COALESCE(l.used,0),COALESCE(l.available,0),l.unlimited,u.balance,
  COALESCE(t.id,0),COALESCE(t.status,''),COALESCE(t.amount,0),COALESCE(t.created_at,l.updated_at),t.processed_at
  FROM dedicated_lines l JOIN users u ON u.id=l.user_id AND u.deleted_at IS NULL
  LEFT JOIN LATERAL (SELECT id,status,amount,created_at,processed_at FROM dedicated_line_transfers
- WHERE line_id=l.id ORDER BY id DESC LIMIT 1) t ON TRUE
-	WHERE l.user_id=$1`, userID).Scan(&l.ID, &l.Name, &l.Endpoint, &l.EncryptedKey, &l.KeyDigest, &l.KeyTail,
+ WHERE line_id=l.id ORDER BY id DESC LIMIT 1) t ON TRUE`
+
+type dedicatedLineScanner interface{ Scan(...any) error }
+
+func scanDedicatedLine(row dedicatedLineScanner) (*service.DedicatedLine, error) {
+	l := &service.DedicatedLine{}
+	var t service.LineTransfer
+	err := row.Scan(&l.ID, &l.UserID, &l.Name, &l.Endpoint, &l.EncryptedKey, &l.KeyDigest, &l.KeyTail,
 		&l.Cost, &l.Sale, &l.Revision, &l.Enabled, &l.CheckedAt, &l.Failed, &l.ExhaustedAt,
 		&l.Quota.Granted, &l.Quota.Used, &l.Quota.Available, &l.Quota.Unlimited, &l.Balance,
 		&t.ID, &t.Status, &t.Amount, &t.CreatedAt, &t.ProcessedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +41,31 @@ func (r *dedicatedLineRepository) Get(ctx context.Context, userID int64) (*servi
 		l.Latest = &t
 	}
 	return l, nil
+}
+
+func (r *dedicatedLineRepository) Get(ctx context.Context, lineID int64) (*service.DedicatedLine, error) {
+	l, err := scanDedicatedLine(r.db.QueryRowContext(ctx, dedicatedLineSelect+` WHERE l.id=$1`, lineID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return l, err
+}
+
+func (r *dedicatedLineRepository) List(ctx context.Context, userID int64) ([]*service.DedicatedLine, error) {
+	rows, err := r.db.QueryContext(ctx, dedicatedLineSelect+` WHERE l.user_id=$1 ORDER BY l.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	lines := make([]*service.DedicatedLine, 0)
+	for rows.Next() {
+		line, scanErr := scanDedicatedLine(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		lines = append(lines, line)
+	}
+	return lines, rows.Err()
 }
 
 func lineAffected(result sql.Result, err error) error {
@@ -65,7 +90,7 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
 		err = lineAffected(r.db.ExecContext(ctx, `INSERT INTO dedicated_lines
   (user_id,name,endpoint,encrypted_key,key_digest,key_tail,model,cost_price,sale_price,granted,used,available,unlimited,checked_at,attempted_at,exhausted_at)
   SELECT id,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,NOW(),NOW(),CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN NOW() END
-  FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT (user_id) DO NOTHING`, args...))
+		  FROM users WHERE id=$1 AND deleted_at IS NULL`, args...))
 	} else {
 		err = r.updateQuota(ctx, l, &q, `UPDATE dedicated_lines SET
   name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,cost_price=$7,sale_price=$8,
@@ -74,8 +99,8 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
   exhausted_at=CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN COALESCE(CASE WHEN key_digest=$5 THEN exhausted_at END,NOW()) END,
   alert_claimed_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alert_claimed_at END,
   alerted_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alerted_at END
-  WHERE user_id=$1 AND revision=$13 AND NOT EXISTS
-  (SELECT 1 FROM dedicated_line_transfers WHERE user_id=$1 AND status='pending') RETURNING id`, append(args, l.Revision)...)
+	  WHERE user_id=$1 AND id=$14 AND revision=$13 AND NOT EXISTS
+	  (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$14 AND status='pending') RETURNING id`, append(append(args, l.Revision), l.ID)...)
 	}
 	if isUniqueConstraintViolation(err) {
 		return service.ErrLineDuplicate
@@ -83,16 +108,16 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
 	return err
 }
 
-func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, revision int64) error {
+func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, lineID, revision int64) error {
 	return lineAffected(r.db.ExecContext(ctx, `UPDATE dedicated_lines SET enabled=false,revision=revision+1,updated_at=NOW()
-  WHERE user_id=$1 AND revision=$2 AND enabled AND NOT EXISTS
-  (SELECT 1 FROM dedicated_line_transfers WHERE user_id=$1 AND status='pending')`, userID, revision))
+	  WHERE user_id=$1 AND id=$2 AND revision=$3 AND enabled AND NOT EXISTS
+	  (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending')`, userID, lineID, revision))
 }
 
 func (r *dedicatedLineRepository) Due(ctx context.Context) ([]int64, error) {
 	// Include recent dashboard checks so they cannot starve the mail worker.
 	// ClaimCheck still enforces the shared upstream request interval.
-	rows, err := r.db.QueryContext(ctx, `SELECT l.user_id FROM dedicated_lines l JOIN users u ON u.id=l.user_id
+	rows, err := r.db.QueryContext(ctx, `SELECT l.id FROM dedicated_lines l JOIN users u ON u.id=l.user_id
  WHERE l.enabled AND u.deleted_at IS NULL AND u.status='active'
  ORDER BY l.attempted_at NULLS FIRST`)
 	if err != nil {
@@ -231,7 +256,7 @@ func (r *dedicatedLineRepository) MarkAlerted(ctx context.Context, l *service.De
 
 // The submitted amount is only an optimistic check. Always move the exact
 // database balance under the same payer lock as usage billing.
-func (r *dedicatedLineRepository) Freeze(ctx context.Context, userID, revision int64, expected decimal.Decimal) error {
+func (r *dedicatedLineRepository) Freeze(ctx context.Context, userID, requestedLineID, revision int64, expected decimal.Decimal) error {
 	tx, closeTx, err := beginPayerBillingTransaction(ctx, r.db, userID, true)
 	if err != nil {
 		return err
@@ -252,8 +277,8 @@ func (r *dedicatedLineRepository) Freeze(ctx context.Context, userID, revision i
 	var tail string
 	var units decimal.Decimal
 	err = tx.QueryRowContext(ctx, `UPDATE dedicated_lines SET revision=revision+1
- WHERE user_id=$1 AND enabled AND revision=$2
- RETURNING id,key_tail,ROUND($3::numeric * cost_price * $4::numeric / sale_price)`, userID, revision, amount, service.DedicatedLineUnitsPerDollar).Scan(&lineID, &tail, &units)
+	 WHERE user_id=$1 AND id=$2 AND enabled AND revision=$3
+	 RETURNING id,key_tail,ROUND($4::numeric * cost_price * $5::numeric / sale_price)`, userID, requestedLineID, revision, amount, service.DedicatedLineUnitsPerDollar).Scan(&lineID, &tail, &units)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrLineChanged
 	}

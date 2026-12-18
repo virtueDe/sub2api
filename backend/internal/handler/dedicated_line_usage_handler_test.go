@@ -24,7 +24,7 @@ func TestDedicatedLineUsageUpload(t *testing.T) {
 			_, err = f.Write([]byte("example"))
 			require.NoError(t, err)
 		}
-		for k, v := range map[string]string{"start": "start", "end": "end", "preview_token": "preview", "revision": "3", "user_id": "91"} {
+		for k, v := range map[string]string{"start": "start", "end": "end", "preview_token": "preview", "line_id": "14", "revision": "3", "user_id": "91"} {
 			require.NoError(t, w.WriteField(k, v))
 		}
 		require.NoError(t, w.Close())
@@ -43,6 +43,7 @@ func TestDedicatedLineUsageUpload(t *testing.T) {
 		require.True(t, ok)
 		require.EqualValues(t, 17, in.AdminID)
 		require.EqualValues(t, 9, in.UserID)
+		require.EqualValues(t, 14, in.LineID)
 		require.EqualValues(t, 3, in.Revision)
 		require.Equal(t, "preview", in.PreviewToken)
 		require.Equal(t, "example", string(in.File))

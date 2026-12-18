@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -63,15 +64,15 @@ func TestDedicatedLineCustomerSaleBalanceAndExhaustion(t *testing.T) {
 		return nil
 	})
 	r.line.Quota.Available = 1250000 // $5.00 sale, $2.50 cost
-	require.NoError(t, s.monitor(ctx, 9))
+	require.NoError(t, s.monitor(ctx, 1))
 	require.Empty(t, subjects)
 	r.line.Quota.Available = 1000000
-	require.NoError(t, s.monitor(ctx, 9))
-	require.NoError(t, s.monitor(ctx, 9))
+	require.NoError(t, s.monitor(ctx, 1))
+	require.NoError(t, s.monitor(ctx, 1))
 	r.line.Quota.Available = 0
 	r.line.ExhaustedAt = r.line.CheckedAt
-	require.NoError(t, s.monitor(ctx, 9))
-	require.NoError(t, s.monitor(ctx, 9))
+	require.NoError(t, s.monitor(ctx, 1))
+	require.NoError(t, s.monitor(ctx, 1))
 	require.Equal(t, []string{"primary@example.test 专线余额不足", "ops@example.test 专线额度已用尽 · 用户 ID 9", "primary@example.test 专线额度已用尽"}, subjects)
 	require.Len(t, r.userNotified, 2)
 	result, err := s.balanceNotify.notificationEmailService.Unsubscribe(ctx, token)
@@ -126,7 +127,7 @@ func TestDedicatedLineCustomerPreferences(t *testing.T) {
 			case "preference error":
 				settings.getValueFn = func(string) (string, error) { return "", errors.New("storage unavailable") }
 			}
-			err := s.monitor(context.Background(), 9)
+			err := s.monitor(context.Background(), 1)
 			if name == "preference error" {
 				require.ErrorContains(t, err, "storage unavailable")
 			} else {
@@ -150,7 +151,7 @@ func TestDedicatedLineCustomerThresholdAndInboxRetries(t *testing.T) {
 		return nil
 	})
 	r.line.Quota.Available = 2000000
-	require.NoError(t, s.monitor(ctx, 9))
+	require.NoError(t, s.monitor(ctx, 1))
 	require.Empty(t, sent)
 	custom := 10.0
 	r.notifyUser.BalanceNotifyThreshold = &custom
@@ -159,13 +160,13 @@ func TestDedicatedLineCustomerThresholdAndInboxRetries(t *testing.T) {
 		{Email: "off@example.test", Verified: true, Disabled: true}, {Email: "unverified@example.test"},
 		{Email: "second@example.test", Verified: true},
 	}
-	require.ErrorContains(t, s.monitor(ctx, 9), "SMTP unavailable")
+	require.ErrorContains(t, s.monitor(ctx, 1), "SMTP unavailable")
 	require.Len(t, r.userNotified, 1)
-	delete(r.userClaims, notificationEmailHash("second@example.test")) // lease expired
+	delete(r.userClaims, fmt.Sprintf("%d:%s", r.line.ID, notificationEmailHash("second@example.test"))) // lease expired
 	custom = 20
 	r.notifyUser.BalanceNotifyThresholdType = thresholdTypePercentage
 	r.notifyUser.TotalRecharged = 50
-	require.NoError(t, s.monitor(ctx, 9))
+	require.NoError(t, s.monitor(ctx, 1))
 	require.Len(t, r.userNotified, 2)
 	require.Equal(t, []string{"first@example.test", "second@example.test", "second@example.test"}, sent)
 }
@@ -184,7 +185,7 @@ func TestDedicatedLineCustomerDirectExhaustionIndependentOfOps(t *testing.T) {
 		if !disabled {
 			settings.values[SettingKeyOpsEmailNotificationConfig] = ""
 		}
-		err := s.monitor(context.Background(), 9)
+		err := s.monitor(context.Background(), 1)
 		if disabled {
 			require.NoError(t, err)
 			require.Equal(t, []string{"ops@example.test"}, sent)
@@ -193,4 +194,41 @@ func TestDedicatedLineCustomerDirectExhaustionIndependentOfOps(t *testing.T) {
 			require.Equal(t, []string{"primary@example.test"}, sent)
 		}
 	}
+}
+
+func TestDedicatedLineMultipleLinesSendIndependentAlerts(t *testing.T) {
+	var sent []string
+	s, r, _ := newLineAlertTest(func(_ context.Context, to, subject, body string) error {
+		line := "first"
+		if strings.Contains(body, "Second line") {
+			line = "second"
+			require.Contains(t, body, "B123")
+		} else {
+			require.Contains(t, body, "A8F2")
+		}
+		sent = append(sent, line+" "+to+" "+subject)
+		return nil
+	})
+	second := *r.line
+	second.ID, second.Name, second.KeyTail, second.KeyDigest = 2, "Second line", "B123", "second-digest"
+	r.extraLines = []*DedicatedLine{&second}
+	ctx := context.Background()
+	for range 2 {
+		require.NoError(t, s.monitor(ctx, r.line.ID))
+		require.NoError(t, s.monitor(ctx, second.ID))
+	}
+	require.Equal(t, []string{"first primary@example.test 专线余额不足", "second primary@example.test 专线余额不足"}, sent)
+	for _, line := range []*DedicatedLine{r.line, &second} {
+		line.Quota.Available = 0
+		line.ExhaustedAt = line.CheckedAt
+	}
+	for range 2 {
+		require.NoError(t, s.monitor(ctx, second.ID))
+		require.NoError(t, s.monitor(ctx, r.line.ID))
+	}
+	require.Equal(t, []string{
+		"first primary@example.test 专线余额不足", "second primary@example.test 专线余额不足",
+		"second ops@example.test 专线额度已用尽 · 用户 ID 9", "second primary@example.test 专线额度已用尽",
+		"first ops@example.test 专线额度已用尽 · 用户 ID 9", "first primary@example.test 专线额度已用尽",
+	}, sent)
 }

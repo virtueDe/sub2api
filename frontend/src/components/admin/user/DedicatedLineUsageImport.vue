@@ -86,10 +86,10 @@ const normalizedStart = computed(() => wallTime(start.value))
 const normalizedEnd = computed(() => wallTime(end.value))
 const upload = computed(() => {
   if (!file.value || !start.value || !end.value || normalizedStart.value > normalizedEnd.value) return null
-  return { file: file.value, start: normalizedStart.value, end: normalizedEnd.value, revision: props.config.revision }
+  return { file: file.value, line_id: props.config.id, start: normalizedStart.value, end: normalizedEnd.value, revision: props.config.revision }
 })
 
-watch([start, end, file, () => props.config.revision, () => props.user.id], () => {
+watch([start, end, file, () => props.config.id, () => props.config.revision, () => props.user.id], () => {
   preview.value = null
   confirmed.value = false
   page.value = 1

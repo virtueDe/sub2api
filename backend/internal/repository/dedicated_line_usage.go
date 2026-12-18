@@ -17,6 +17,7 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 	}
 	defer func() { _ = tx.Rollback() }()
 	b := data.LineUsageBatch
+	b.LineID, b.LineName = l.ID, l.Name
 	err = tx.QueryRowContext(ctx, `INSERT INTO dedicated_line_usage_batches
  (line_id,key_digest,token_name,period_start,period_end,record_count,imported_by)
  SELECT id,key_digest,$5,$6,$7,$8,$9 FROM dedicated_lines
@@ -28,7 +29,7 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 	if err != nil {
 		return nil, err
 	}
-	if err = copyLineUsage(ctx, tx, b.ID, data.Records); err != nil {
+	if err = copyLineUsage(ctx, tx, b.ID, l.ID, data.Records); err != nil {
 		if isUniqueConstraintViolation(err) {
 			return nil, service.ErrLineUsageDuplicate
 		}
@@ -40,14 +41,14 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 	return &b, nil
 }
 
-func copyLineUsage(ctx context.Context, tx *sql.Tx, id int64, records []service.LineUsageRecord) error {
-	stmt, err := tx.PrepareContext(ctx, pq.CopyIn("dedicated_line_usage_records", "batch_id", "request_id", "used_at", "usage_type", "group_name", "model", "stream", "input_tokens", "output_tokens", "cache_read", "cache_write", "duration", "client_ip", "details"))
+func copyLineUsage(ctx context.Context, tx *sql.Tx, id, lineID int64, records []service.LineUsageRecord) error {
+	stmt, err := tx.PrepareContext(ctx, pq.CopyIn("dedicated_line_usage_records", "batch_id", "line_id", "request_id", "used_at", "usage_type", "group_name", "model", "stream", "input_tokens", "output_tokens", "cache_read", "cache_write", "duration", "client_ip", "details"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = stmt.Close() }()
 	for _, v := range records {
-		if _, err = stmt.ExecContext(ctx, id, v.RequestID, v.UsedAt, v.Type, v.Group, v.Model, v.Stream, v.InputTokens, v.OutputTokens, v.CacheRead, v.CacheWrite, v.Duration, v.IP, v.Details); err != nil {
+		if _, err = stmt.ExecContext(ctx, id, lineID, v.RequestID, v.UsedAt, v.Type, v.Group, v.Model, v.Stream, v.InputTokens, v.OutputTokens, v.CacheRead, v.CacheWrite, v.Duration, v.IP, v.Details); err != nil {
 			return err
 		}
 	}
@@ -63,7 +64,7 @@ const lineUsageScope = ` FROM dedicated_line_usage_batches b
  WHERE l.user_id=$1 AND l.enabled AND u.deleted_at IS NULL AND u.status='active'`
 
 func (r *dedicatedLineRepository) UsageBatches(ctx context.Context, userID int64) ([]service.LineUsageBatch, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT b.id,b.token_name,to_char(b.period_start,'YYYY-MM-DD HH24:MI:SS'),
+	rows, err := r.db.QueryContext(ctx, `SELECT b.id,b.line_id,l.name,b.token_name,to_char(b.period_start,'YYYY-MM-DD HH24:MI:SS'),
  to_char(b.period_end,'YYYY-MM-DD HH24:MI:SS'),b.record_count,b.imported_at`+lineUsageScope+`
  ORDER BY b.period_end DESC,b.id DESC`, userID)
 	if err != nil {
@@ -73,7 +74,7 @@ func (r *dedicatedLineRepository) UsageBatches(ctx context.Context, userID int64
 	out := make([]service.LineUsageBatch, 0)
 	for rows.Next() {
 		var b service.LineUsageBatch
-		if err = rows.Scan(&b.ID, &b.TokenName, &b.Start, &b.End, &b.Count, &b.ImportedAt); err != nil {
+		if err = rows.Scan(&b.ID, &b.LineID, &b.LineName, &b.TokenName, &b.Start, &b.End, &b.Count, &b.ImportedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

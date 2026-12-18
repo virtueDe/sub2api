@@ -9,12 +9,14 @@ interface LineFields {
 }
 
 export interface LineConfig extends LineFields {
+  id: number
   key_tail: string
   enabled: boolean
   pending: boolean
 }
 
 export interface LineDraft extends LineFields {
+  line_id: number
   key: string
 }
 
@@ -47,8 +49,11 @@ export interface PendingLineTransfer extends Transfer {
 }
 
 export interface MyLine {
+  id: number
   name: string
   key_tail: string
+  sale_price: string
+  estimated_count?: string
   balance: string
   revision: number
   checked_at?: string
@@ -63,13 +68,13 @@ const config = (id: number) => `${admin}/users/${id}`
 
 export const dedicatedLineAPI = {
   async mine() {
-    return (await apiClient.get<MyLine | null>(mine)).data
+    return (await apiClient.get<MyLine[]>(mine)).data
   },
-  async transfer({ revision, balance }: MyLine) {
-    await apiClient.post(`${mine}/transfers`, { revision, balance })
+  async transfer({ id, revision, balance }: MyLine) {
+    await apiClient.post(`${mine}/transfers`, { line_id: id, revision, balance })
   },
   async config(id: number) {
-    return (await apiClient.get<LineConfig | null>(config(id))).data
+    return (await apiClient.get<LineConfig[]>(config(id))).data
   },
   async test(id: number, draft: LineDraft) {
     return (await apiClient.post<LinePreview>(`${config(id)}/test`, draft)).data
@@ -77,8 +82,8 @@ export const dedicatedLineAPI = {
   async save(id: number, draft: LineDraft) {
     await apiClient.put(config(id), draft)
   },
-  async disable(id: number, revision: number) {
-    await apiClient.post(`${config(id)}/disable`, { revision })
+  async disable(id: number, lineId: number, revision: number) {
+    await apiClient.post(`${config(id)}/disable`, { line_id: lineId, revision })
   },
   async pending() {
     return (await apiClient.get<PendingLineTransfer[]>(`${admin}/transfers`)).data
