@@ -75,7 +75,7 @@ func TestImageProfitSettlementWritesIncompleteSnapshotWithoutPrices(t *testing.T
 	m.ExpectExec("SELECT pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectQuery("SELECT id,result FROM image_profit_reports").WillReturnError(sql.ErrNoRows)
 	m.ExpectQuery("SELECT p.id").WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "model", "resolution", "price", "effective", "note", "actor", "created"}))
-	m.ExpectQuery("SELECT u.id,u.account_id").WithArgs(day, day.AddDate(0, 0, 1)).WillReturnRows(sqlmock.NewRows([]string{"id", "account", "channel", "account_name", "channel_name", "model", "size", "count", "breakdown", "revenue", "created", "loss", "corrected", "excluded"}).AddRow(91, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 2, []byte(`{"1K":2}`), "0.8", day.Add(time.Hour), false, false, false))
+	m.ExpectQuery("SELECT u.id,u.account_id").WithArgs(day, day.AddDate(0, 0, 1)).WillReturnRows(sqlmock.NewRows([]string{"id", "account", "channel", "account_name", "channel_name", "model", "size", "count", "billing_mode", "breakdown", "revenue", "created", "loss", "corrected", "excluded"}).AddRow(91, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 2, "image", []byte(`{"1K":2}`), "0.8", day.Add(time.Hour), false, false, false))
 	m.ExpectQuery("SELECT MIN\\(created_at\\) FROM usage_logs").WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(day.AddDate(0, 0, -1)))
 	m.ExpectQuery("INSERT INTO image_profit_reports").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	m.ExpectCommit()
@@ -85,6 +85,33 @@ func TestImageProfitSettlementWritesIncompleteSnapshotWithoutPrices(t *testing.T
 	require.Nil(t, report.Profit)
 	require.Equal(t, []int64{91}, report.SourceIDs)
 	require.Equal(t, "0.8", report.Revenue.String())
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestImageProfitSettlementExcludesTokenBilledImageRevenueAndCost(t *testing.T) {
+	db, m := newSQLMock(t)
+	r := &imageProfitRepository{db: db}
+	day := time.Date(2026, 11, 7, 0, 0, 0, 0, service.ImageProfitLocation)
+	m.ExpectBegin()
+	m.ExpectExec("SELECT pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	m.ExpectQuery("SELECT id,result FROM image_profit_reports").WillReturnError(sql.ErrNoRows)
+	m.ExpectQuery("SELECT p.id").WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "model", "resolution", "price", "effective", "note", "actor", "created"}).AddRow(1, "account", 1, "gemini-nano-banana-2.1", "1K", "0.1", day.Add(-time.Hour), "", 1, day))
+	m.ExpectQuery("SELECT u.id,u.account_id").WithArgs(day, day.AddDate(0, 0, 1)).WillReturnRows(sqlmock.NewRows([]string{"id", "account", "channel", "account_name", "channel_name", "model", "size", "count", "billing_mode", "breakdown", "revenue", "created", "loss", "corrected", "excluded"}).
+		AddRow(91, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 5, "token", []byte(`{"1K":5}`), "2", day.Add(time.Hour), false, false, false).
+		AddRow(92, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 2, "image", []byte(`{"1K":2}`), "0.8", day.Add(2*time.Hour), false, false, false))
+	m.ExpectQuery("SELECT MIN\\(created_at\\) FROM usage_logs").WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(day.AddDate(0, 0, -1)))
+	m.ExpectQuery("INSERT INTO image_profit_reports").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	m.ExpectCommit()
+
+	report, err := r.Settle(context.Background(), day, "scheduled", 0, false)
+	require.NoError(t, err)
+	require.Equal(t, []int64{91, 92}, report.SourceIDs)
+	require.Equal(t, 2, report.SourceCount)
+	require.Equal(t, 1, report.RequestCount)
+	require.Equal(t, 2, report.ImageCount)
+	require.Equal(t, "0.8", report.Revenue.String())
+	require.Equal(t, "0.2", report.KnownCost.String())
+	require.Equal(t, "0.6", report.Profit.String())
 	require.NoError(t, m.ExpectationsWereMet())
 }
 
@@ -108,7 +135,7 @@ func TestImageProfitSettlementRejectsReplacedSourceIDs(t *testing.T) {
 	m.ExpectExec("SELECT pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectQuery("SELECT id,result FROM image_profit_reports").WillReturnRows(sqlmock.NewRows([]string{"id", "result"}).AddRow(1, old))
 	m.ExpectQuery("SELECT p.id").WillReturnRows(sqlmock.NewRows([]string{"id", "scope_type", "scope_id", "model", "resolution", "price", "effective", "note", "actor", "created"}))
-	m.ExpectQuery("SELECT u.id,u.account_id").WillReturnRows(sqlmock.NewRows([]string{"id", "account", "channel", "account_name", "channel_name", "model", "size", "count", "breakdown", "revenue", "created", "loss", "corrected", "excluded"}).AddRow(91, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 2, []byte(`{"1K":2}`), "0.8", day.Add(time.Hour), false, false, false))
+	m.ExpectQuery("SELECT u.id,u.account_id").WillReturnRows(sqlmock.NewRows([]string{"id", "account", "channel", "account_name", "channel_name", "model", "size", "count", "billing_mode", "breakdown", "revenue", "created", "loss", "corrected", "excluded"}).AddRow(91, 1, 2, "account", "channel", "gemini-nano-banana-2.1", "1K", 2, "image", []byte(`{"1K":2}`), "0.8", day.Add(time.Hour), false, false, false))
 	m.ExpectRollback()
 	_, err := r.Settle(context.Background(), day, "correct cost", 1, true)
 	require.ErrorContains(t, err, "previous report was preserved")

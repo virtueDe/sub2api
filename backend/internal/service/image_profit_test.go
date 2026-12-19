@@ -50,6 +50,30 @@ func TestImageProfitMixedSizesDoNotDuplicateRevenue(t *testing.T) {
 	require.True(t, r.KnownCost.Equal(decimal.RequireFromString("0.4")))
 }
 
+func TestImageProfitExcludesTokenBilledImagesButKeepsSourceProvenance(t *testing.T) {
+	c := NewImageProfitCalculator([]ImageProcurementPrice{profitTestPrice(1, "account", 1, "1K", "0.1", 0)})
+	tokenBilled := profitTestUsage(10)
+	tokenBilled.ID = 41
+	tokenBilled.BillingMode = string(BillingModeToken)
+	tokenBilled.ImageCount = 5
+	tokenBilled.Revenue = decimal.RequireFromString("2")
+	c.Add(tokenBilled)
+
+	perImage := profitTestUsage(10)
+	perImage.ID = 42
+	perImage.BillingMode = string(BillingModeImage)
+	c.Add(perImage)
+
+	report := c.Report()
+	require.Equal(t, []int64{41, 42}, report.SourceIDs)
+	require.Equal(t, 2, report.SourceCount)
+	require.Equal(t, 1, report.RequestCount)
+	require.Equal(t, 2, report.ImageCount)
+	require.Equal(t, "0.8", report.Revenue.String())
+	require.Equal(t, "0.2", report.KnownCost.String())
+	require.Equal(t, "0.6", report.Profit.String())
+}
+
 func TestImageProfitMissingDataNeverBecomesZeroCost(t *testing.T) {
 	for _, kind := range []string{"missing_price", "unknown_resolution", "inconsistent_image_count"} {
 		t.Run(kind, func(t *testing.T) {

@@ -34,6 +34,7 @@ type ImageProfitUsage struct {
 	ID                                           int64
 	AccountID, ChannelID                         int64
 	AccountName, ChannelName, Model, Resolution  string
+	BillingMode                                  string
 	ImageCount                                   int
 	Breakdown                                    map[string]int
 	Revenue                                      decimal.Decimal
@@ -195,6 +196,11 @@ func (c *ImageProfitCalculator) Add(u ImageProfitUsage) {
 	c.sourceCount++
 	if u.ID > 0 {
 		c.sourceIDs = append(c.sourceIDs, u.ID)
+	}
+	// Keep token-billed image usage in source provenance so existing reports can
+	// still be safely recalculated, but it has no per-image procurement profit.
+	if u.BillingMode == string(BillingModeToken) {
+		return
 	}
 	if u.ExcludedAdmin {
 		c.excludedAdminRequests++
