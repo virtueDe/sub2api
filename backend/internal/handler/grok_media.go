@@ -839,7 +839,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		// Status poll OR content download can observe official done+video.url.
 		// Both paths share the same claim key so the customer is charged once.
-		if canBillVideo && (endpoint == service.SeedanceEndpointStatus || (endpoint.VideoProvider() != "" && endpoint.IsVideoLookupRequest())) {
+		if canBillVideo && endpoint == service.SeedanceEndpointStatus && result != nil && result.Usage.OutputTokens > 0 {
+			if billResult := prepareSeedanceCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
+				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
+			}
+		} else if canBillVideo && (endpoint == service.SeedanceEndpointStatus || (endpoint.VideoProvider() != "" && endpoint.IsVideoLookupRequest())) {
 			if billResult := prepareProviderVideoBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
 			}
@@ -1135,7 +1139,10 @@ func recordGrokMediaUsage(
 	if result != nil && strings.TrimSpace(result.VideoBillingSettlementID) != "" {
 		usageCtx = service.WithUsageSettlement(usageCtx, result.VideoBillingSettlementID)
 	}
-	h.submitOpenAIUsageRecordTask(usageCtx, result, func(ctx context.Context) {
+	// This path only submits generated images and claimed video completions.
+	// Seedance bills completion tokens with VideoCount == 0, so the generic
+	// media-count check would silently drop a claimed task on queue overflow.
+	h.submitMandatoryUsageRecordTask(usageCtx, func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 			Result:             result,
 			APIKey:             apiKey,
@@ -1153,7 +1160,11 @@ func recordGrokMediaUsage(
 			ChannelUsageFields: channelUsageFields,
 		}); err != nil {
 			if videoTaskID != "" {
-				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(ctx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
+				// A detached billing write can outlive the worker's deadline.
+				// Give claim cleanup its own short, bounded retry window.
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(releaseCtx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
 					reqLog.Warn("grok_media.video_billing_claim_release_failed",
 						zap.String("request_id", videoTaskID),
 						zap.Error(releaseErr),

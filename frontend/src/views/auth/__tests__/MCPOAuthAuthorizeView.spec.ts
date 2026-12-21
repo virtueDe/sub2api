@@ -47,6 +47,12 @@ async function openDropdown(wrapper: VueWrapper, id: string) {
   await new Promise(resolve => setTimeout(resolve, 50))
   await wrapper.get(`#${id}`).trigger('click')
   await nextTick()
+  // The Select transition lasts 200ms. Under the full suite the leave hook can
+  // outlive the initial tick, so give it time to remove the previous portal.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (document.body.querySelectorAll('.select-dropdown-portal').length <= 1) break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
   const portals = document.body.querySelectorAll<HTMLElement>('.select-dropdown-portal')
   expect(portals.length, `expected exactly one open dropdown portal for #${id}, got ${portals.length}`).toBe(1)
   return portals[0]
