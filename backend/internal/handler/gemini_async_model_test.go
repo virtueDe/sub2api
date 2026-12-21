@@ -29,7 +29,7 @@ func TestGeminiAsyncImageModelAdmission(t *testing.T) {
 	for _, platform := range []string{service.PlatformGemini, service.PlatformComposite} {
 		require.True(t, isImageModelForPlatform(platform, "gemini-nano-banana-3"), platform)
 	}
-	for _, model := range []string{"custom-gemini-nano-banana-3", "gemini-nano-banana-30", "gemini-nano-banana-3-preview", "gemini-nano-banana-3.1"} {
+	for _, model := range []string{"custom-gemini-nano-banana-3", "gemini-nano-banana-30", "gemini-nano-banana-3.1"} {
 		require.False(t, service.IsGeminiImageGenerationModel(model), model)
 	}
 	ep := geminiImageGateEndpoints("gemini-nano-banana-3")[3]

@@ -1135,7 +1135,8 @@ func recordGrokMediaUsage(
 	if result != nil && strings.TrimSpace(result.VideoBillingSettlementID) != "" {
 		usageCtx = service.WithUsageSettlement(usageCtx, result.VideoBillingSettlementID)
 	}
-	h.submitOpenAIUsageRecordTask(usageCtx, result, func(ctx context.Context) {
+	// Never drop a claimed video completion or generated image on queue overflow.
+	h.submitMandatoryUsageRecordTask(usageCtx, func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 			Result:             result,
 			APIKey:             apiKey,
@@ -1153,7 +1154,11 @@ func recordGrokMediaUsage(
 			ChannelUsageFields: channelUsageFields,
 		}); err != nil {
 			if videoTaskID != "" {
-				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(ctx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
+				// A detached billing write can outlive the worker's deadline.
+				// Give claim cleanup its own short, bounded retry window.
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(releaseCtx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
 					reqLog.Warn("grok_media.video_billing_claim_release_failed",
 						zap.String("request_id", videoTaskID),
 						zap.Error(releaseErr),
