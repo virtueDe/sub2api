@@ -283,12 +283,15 @@ func (s *ImageTaskService) CompleteWithOutcome(ctx context.Context, id string, s
 			return nil, nil
 		}
 		task = &claim
-		storeTiming := imagetiming.Start(ctx, "result_store")
+		storeTiming := imagetiming.Start(uploadCtx, "result_store")
+		storeCtx := storeTiming.Context(uploadCtx)
 		var rewritten json.RawMessage
+		var passthroughItems []bool
 		if forceTransfer {
-			rewritten, err = uploader.transferImageResult(storeTiming.Context(ctx), id, result)
+			rewritten, err = uploader.transferImageResult(storeCtx, id, result)
 		} else {
-			rewritten, err = uploader.rewrite(storeTiming.Context(ctx), id, result, false, imageUpstreamResponsePassthroughItems(ctx))
+			passthroughItems = imageUpstreamResponsePassthroughItems(ctx)
+			rewritten, err = uploader.rewrite(storeCtx, id, result, false, passthroughItems)
 		}
 		storeTiming.End(err)
 		if err != nil {
@@ -301,7 +304,7 @@ func (s *ImageTaskService) CompleteWithOutcome(ctx context.Context, id string, s
 		if task.expired() {
 			return nil, s.timeout(ctx, task)
 		}
-		if firstImageTaskURL(rewritten) == "" {
+		if !hasImageTaskResult(rewritten, passthroughItems) {
 			taskErr := imageTaskErrorJSON("api_error", "image storage returned no image")
 			return &ImageTaskCompletionFailure{StatusCode: http.StatusBadGateway, Error: taskErr}, s.finish(ctx, task, ImageTaskStatusFailed, http.StatusBadGateway, nil, taskErr)
 		}
@@ -382,6 +385,30 @@ func imageTaskToPublic(task *ImageTaskRecord) *ImageTask {
 		CompletedAt: task.CompletedAt,
 		ExpiresAt:   task.ExpiresAt,
 	}
+}
+
+func hasImageTaskResult(result json.RawMessage, passthroughItems []bool) bool {
+	var response struct {
+		Data []struct {
+			URL     string `json:"url"`
+			FileURI string `json:"file_uri"`
+			FileUri string `json:"fileUri"`
+			B64JSON string `json:"b64_json"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(result, &response) != nil {
+		return false
+	}
+	for i, item := range response.Data {
+		if firstNonEmptyString(item.URL, item.FileURI, item.FileUri) != "" {
+			return true
+		}
+		// Gemini may return an inline image while later items are offloaded.
+		if i < len(passthroughItems) && passthroughItems[i] && strings.TrimSpace(item.B64JSON) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func firstImageTaskURL(result json.RawMessage) string {

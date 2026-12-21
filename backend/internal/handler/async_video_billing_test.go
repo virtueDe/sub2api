@@ -31,6 +31,46 @@ type asyncVideoBindings struct {
 	released chan error
 }
 
+type videoBillingSnapshotRepo struct {
+	service.VideoTaskRepository
+	task *service.VideoTask
+}
+
+func (r videoBillingSnapshotRepo) FindByKey(_ context.Context, userID, keyID int64, id string) (*service.VideoTask, error) {
+	if r.task.UserID == userID && r.task.APIKeyID == keyID && r.task.TaskKey == id {
+		return r.task, nil
+	}
+	return nil, nil
+}
+
+func TestSeedanceCompletionKeepsSettlement(t *testing.T) {
+	for _, source := range []string{"cache", "snapshot"} {
+		t.Run(source, func(t *testing.T) {
+			h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false, service.PlatformSeedance)
+			c, _ := grokMediaSlotContext(t.Context(), false)
+			key, _ := middleware.GetAPIKeyFromContext(c)
+			key.Group.Platform = service.PlatformSeedance
+			subject, _ := middleware.GetAuthSubjectFromContext(c)
+			id := service.SeedanceTaskKey("reserved")
+			pending := service.GrokVideoPendingBilling{Model: "doubao-seedance", VideoBillingSettlementID: "reserved-1"}
+			if source == "cache" {
+				require.NoError(t, h.gatewayService.StoreGrokVideoPendingBilling(t.Context(), id, subject.UserID, key.ID, pending))
+			} else {
+				h.videoTasks = videoBillingSnapshotRepo{task: &service.VideoTask{
+					TaskKey: id, UserID: subject.UserID, APIKeyID: key.ID, Snapshot: &pending,
+				}}
+			}
+			result := &service.OpenAIForwardResult{ResponseID: id, VideoCount: 1, Usage: service.OpenAIUsage{OutputTokens: 123}}
+			bill := prepareProviderVideoBilling(t.Context(), h, key, subject, id, result)
+			require.NotNil(t, bill)
+			require.Equal(t, pending.VideoBillingSettlementID, bill.VideoBillingSettlementID)
+			require.Equal(t, pending.VideoBillingSettlementID, bill.RequestID)
+			require.Equal(t, 123, bill.Usage.OutputTokens)
+			require.Len(t, bindings.billed, 1)
+		})
+	}
+}
+
 func (b *asyncVideoBindings) ReleaseGrokVideoBilled(ctx context.Context, key string) error {
 	err := ctx.Err()
 	if _, ok := ctx.Deadline(); !ok {
@@ -83,13 +123,14 @@ func TestSeedanceBillingAfterClaim(t *testing.T) {
 			// Use a known token tariff so this test needs no external price catalog.
 			pending := service.GrokVideoPendingBilling{Model: "doubao-seedance", BillingModel: "gpt-5.4"}
 			require.NoError(t, gateway.StoreGrokVideoPendingBilling(t.Context(), id, subject.UserID, key.ID, pending))
-			result := &service.OpenAIForwardResult{ResponseID: id, Usage: service.OpenAIUsage{OutputTokens: 12345}}
+			// ForwardSeedance marks a successful task with VideoCount even for token tariffs.
+			result := &service.OpenAIForwardResult{ResponseID: id, VideoCount: 1, Usage: service.OpenAIUsage{OutputTokens: 12345}}
 			claim := func() *service.OpenAIForwardResult {
-				return prepareSeedanceCompletionBilling(t.Context(), h, key, subject, id, result)
+				return prepareProviderVideoBilling(t.Context(), h, key, subject, id, result)
 			}
 			bill := claim()
 			require.NotNil(t, bill)
-			require.Zero(t, bill.VideoCount)
+			require.Equal(t, 1, bill.VideoCount)
 			recordGrokMediaUsage(c, h, zap.NewNop(), key, subject, nil, account, bill, bill.Model, nil, id)
 			if tc.full {
 				require.Len(t, billing.applied, 1, "a claimed token-priced video must not be dropped")

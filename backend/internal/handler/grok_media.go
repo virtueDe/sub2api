@@ -839,11 +839,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 		// Status poll OR content download can observe official done+video.url.
 		// Both paths share the same claim key so the customer is charged once.
-		if canBillVideo && endpoint == service.SeedanceEndpointStatus && result != nil && result.Usage.OutputTokens > 0 {
-			if billResult := prepareSeedanceCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
-				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
-			}
-		} else if canBillVideo && (endpoint == service.SeedanceEndpointStatus || (endpoint.VideoProvider() != "" && endpoint.IsVideoLookupRequest())) {
+		if canBillVideo && (endpoint == service.SeedanceEndpointStatus || (endpoint.VideoProvider() != "" && endpoint.IsVideoLookupRequest())) {
 			if billResult := prepareProviderVideoBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
 			}
@@ -1139,9 +1135,7 @@ func recordGrokMediaUsage(
 	if result != nil && strings.TrimSpace(result.VideoBillingSettlementID) != "" {
 		usageCtx = service.WithUsageSettlement(usageCtx, result.VideoBillingSettlementID)
 	}
-	// This path only submits generated images and claimed video completions.
-	// Seedance bills completion tokens with VideoCount == 0, so the generic
-	// media-count check would silently drop a claimed task on queue overflow.
+	// Never drop a claimed video completion or generated image on queue overflow.
 	h.submitMandatoryUsageRecordTask(usageCtx, func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 			Result:             result,

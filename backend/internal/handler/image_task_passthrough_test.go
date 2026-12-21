@@ -19,10 +19,14 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-type passthroughTaskStorage struct{ saves int }
+type passthroughTaskStorage struct {
+	saves    int
+	deadline time.Time
+}
 
-func (s *passthroughTaskStorage) Save(context.Context, string, string, []byte) (string, error) {
+func (s *passthroughTaskStorage) Save(ctx context.Context, _ string, _ string, _ []byte) (string, error) {
 	s.saves++
+	s.deadline, _ = ctx.Deadline()
 	return "https://cdn.test/offloaded.png", nil
 }
 
@@ -63,6 +67,8 @@ func TestAsyncImageHandlerPassthroughUsesFinalAccount(t *testing.T) {
 		{"unselected after failover", 7, 8, `{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZQAAAABJRU5ErkJggg=="}]}`, false, nil},
 		{"Gemini mixed accounts final unselected", 7, 8, `{"data":[{"url":"https://upstream.test/direct.png"},{"b64_json":"aGVsbG8="}]}`, false, []bool{true, false}},
 		{"Gemini mixed accounts final selected", 8, 7, `{"data":[{"b64_json":"aGVsbG8="},{"b64_json":"kept"}]}`, false, []bool{false, true}},
+		{"Gemini direct base64 before upload", 7, 8, `{"data":[{"b64_json":"aGVsbG8="},{"b64_json":"aGVsbG8="}]}`, false, []bool{true, false}},
+		{"Gemini direct base64 only", 7, 7, `{"data":[{"b64_json":"aGVsbG8="}]}`, true, []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := &passthroughTaskStorage{}
@@ -89,6 +95,7 @@ func TestAsyncImageHandlerPassthroughUsesFinalAccount(t *testing.T) {
 				c.Data(http.StatusOK, "application/json", []byte(tc.result))
 				cancel() // Completion must not inherit the execution deadline.
 			}
+			earliestDeadline := time.Now().Add(tasks.ExecutionTimeout())
 			h.run(task.ID, service.PlatformOpenAI, taskCtx, recorder, cancel)
 			got, err := tasks.Get(ctx, owner, task.ID)
 			require.NoError(t, err)
@@ -114,6 +121,9 @@ func TestAsyncImageHandlerPassthroughUsesFinalAccount(t *testing.T) {
 				}
 			}
 			require.Zero(t, transport.downloads)
+			if storage.saves > 0 {
+				require.WithinRange(t, storage.deadline, earliestDeadline, time.Now().Add(tasks.ExecutionTimeout()))
+			}
 
 			// Polling serializes the same JSON result without changing its format.
 			public, err := json.Marshal(got)
