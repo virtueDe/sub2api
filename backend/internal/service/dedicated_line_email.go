@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -23,13 +24,17 @@ const lineAlertTimeFormat = "2006-01-02 15:04:05 UTC-07:00"
 
 // Pass only the fields needed in the message, never the upstream credentials.
 type lineAlertMail struct {
-	Subject, SiteName, UsersURL  string
-	UserID, TransferID           int64
-	LineName, KeyTail, EventTime string
-	Email, Frozen, Credit, Units string
-	Customer                     bool
-	Remaining, Threshold         string
-	DashboardURL, UnsubscribeURL string
+	Subject, SiteName, UsersURL                 string
+	UserID, TransferID                          int64
+	BillID                                      int64
+	LineName, KeyTail, EventTime                string
+	Email, Frozen, Credit, Units                string
+	Customer                                    bool
+	Billing, ReviewRequired                     bool
+	Cycle, PeriodStart, PeriodEnd               string
+	BillUnits, CostPrice, SalePrice, BillAmount string
+	Remaining, Threshold                        string
+	DashboardURL, UnsubscribeURL                string
 }
 
 func lineMailAmount(amount decimal.Decimal) string {
@@ -55,6 +60,29 @@ func exhaustionAlertMail(l *DedicatedLine) lineAlertMail {
 		Subject: fmt.Sprintf("专线额度已用尽 · 用户 ID %d", l.UserID),
 		UserID:  l.UserID, LineName: l.Name, KeyTail: l.KeyTail,
 		EventTime: l.ExhaustedAt.Local().Format(lineAlertTimeFormat),
+	}
+}
+
+func runpayBillMail(bill *DedicatedLineBill, customer bool) lineAlertMail {
+	if bill == nil {
+		return lineAlertMail{}
+	}
+	cycle := "周结"
+	if bill.Cycle == DedicatedLineSettlementDaily {
+		cycle = "日结"
+	}
+	subject := fmt.Sprintf("跑付专线账单 #%d", bill.ID)
+	if bill.ReviewRequired {
+		subject += " 需要核对"
+	}
+	return lineAlertMail{
+		Billing: true, Customer: customer, ReviewRequired: bill.ReviewRequired, BillID: bill.ID,
+		Subject: subject, UserID: bill.UserID, LineName: bill.LineName, KeyTail: bill.KeyTail, Cycle: cycle,
+		PeriodStart: bill.PeriodStart.In(dedicatedLineBillingLocation).Format("2006-01-02 15:04"),
+		PeriodEnd:   bill.PeriodEnd.Add(-time.Minute).In(dedicatedLineBillingLocation).Format("2006-01-02 15:04"),
+		EventTime:   bill.GeneratedAt.In(dedicatedLineBillingLocation).Format("2006-01-02 15:04"),
+		BillUnits:   formatOpsReportInteger(bill.UsedUnits), CostPrice: lineMailAmount(bill.CostPrice),
+		SalePrice: lineMailAmount(bill.SalePrice), BillAmount: lineMailAmount(bill.Amount),
 	}
 }
 

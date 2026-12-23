@@ -13,11 +13,19 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => api }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: object) => key + JSON.stringify(params ?? {}) }) }))
 const global = { stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' }, ConfirmDialog: true } }
 
+function mockAdminReads(config: unknown[] = [], billItems: unknown[] = []) {
+  api.get.mockImplementation((url: string) => Promise.resolve({
+    data: String(url).endsWith('/bills')
+      ? { items: billItems, total: billItems.length, page: 1, page_size: 20 }
+      : String(url).endsWith('/transfers') ? [] : config
+  }))
+}
+
 describe('dedicated line management', () => {
-  beforeEach(() => { vi.resetAllMocks() })
+  beforeEach(() => { vi.resetAllMocks(); mockAdminReads() })
 
   it('tests the config before enabling and drops the preview when a price changes', async () => {
-    api.get.mockResolvedValue({ data: [{ id: 9, revision: 8, enabled: true, name: 'A', model: 'Legacy model value', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3' }] })
+    mockAdminReads([{ id: 9, revision: 8, enabled: true, name: 'A', model: 'Legacy model value', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3', billing_mode: 'quota', settlement_cycle: 'daily' }])
     api.post.mockResolvedValue({ data: { remaining: '15', cost_remaining: '10', key_tail: 'abcd' } })
     const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
     await flushPromises()
@@ -60,7 +68,7 @@ describe('dedicated line management', () => {
   })
 
   it('adds another binding without reusing an existing line ID or revision', async () => {
-    api.get.mockResolvedValue({ data: [{ id: 9, revision: 8, enabled: true, name: 'A', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3' }] })
+    mockAdminReads([{ id: 9, revision: 8, enabled: true, name: 'A', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3', billing_mode: 'quota', settlement_cycle: 'daily' }])
     api.post.mockResolvedValue({ data: { remaining: '15', cost_remaining: '10', key_tail: 'efgh' } })
     api.put.mockResolvedValue({ data: null })
     const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
@@ -73,16 +81,40 @@ describe('dedicated line management', () => {
     await w.get('.btn-primary').trigger('click')
     await flushPromises()
     expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', {
-      line_id: 0, revision: 0, name: 'B', endpoint: 'https://second.example.test', key: 'second-key-efgh', cost_price: '1', sale_price: '2'
+      line_id: 0, revision: 0, name: 'B', endpoint: 'https://second.example.test', key: 'second-key-efgh', cost_price: '1', sale_price: '2', billing_mode: 'quota', settlement_cycle: 'daily'
     })
     expect(w.emitted('close')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('sends the selected runpay cycle when adding a runpay key', async () => {
+    mockAdminReads([])
+    api.post.mockResolvedValue({ data: { remaining: '15', cost_remaining: '10', key_tail: 'efgh' } })
+    api.put.mockResolvedValue({ data: null })
+    const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
+    await flushPromises()
+    await w.get('.btn-primary').trigger('click')
+    const values = ['B', 'https://second.example.test', 'second-key-efgh', '1', '2']
+    for (const [i, input] of w.findAll('input').entries()) await input.setValue(values[i])
+    await w.findAll('select')[0].setValue('runpay')
+    await w.findAll('select')[1].setValue('weekly')
+    await w.findAll('button').find(button => button.text().includes('dedicatedLine.test'))!.trigger('click')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/admin/dedicated-lines/users/4/test', expect.objectContaining({
+      billing_mode: 'runpay', settlement_cycle: 'weekly'
+    }))
+    await w.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', expect.objectContaining({
+      billing_mode: 'runpay', settlement_cycle: 'weekly'
+    }))
     w.unmount()
   })
 
   it.each(['save', 'disable'])('targets the second binding when performing %s', async action => {
     const first = { id: 9, revision: 8, enabled: true, name: 'A', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3' }
     const second = { ...first, id: 10, revision: 3, name: 'B', pending: false }
-    api.get.mockResolvedValue({ data: [{ ...first, pending: true }, second] })
+    mockAdminReads([{ ...first, pending: true, billing_mode: 'quota', settlement_cycle: 'daily' }, { ...second, billing_mode: 'quota', settlement_cycle: 'daily' }])
     api.post.mockResolvedValue({ data: { remaining: '15', cost_remaining: '10', key_tail: 'abcd' } })
     api.put.mockResolvedValue({ data: null })
     const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
@@ -101,6 +133,24 @@ describe('dedicated line management', () => {
       await flushPromises()
       expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', expect.objectContaining({ line_id: 10, revision: 3, name: 'Edited B', key: '' }))
     }
+    w.unmount()
+  })
+
+  it('allows a runpay key to choose its settlement cycle and settles bills by period', async () => {
+    const bill = { id: 91, line_id: 9, line_name: 'Runpay A', key_tail: 'abcd', settlement_cycle: 'weekly', period_start: '2026-12-21T00:00:00+08:00', period_end: '2026-12-28T00:00:00+08:00', used_units: 500000, cost_price: '2', sale_price: '3', amount: '1.5', status: 'unpaid', review_required: false, generated_at: '2026-12-28T00:00:00Z' }
+    mockAdminReads([{ id: 9, revision: 1, enabled: true, name: 'Runpay A', endpoint: 'https://example.test', key_tail: 'abcd', cost_price: '2', sale_price: '3', billing_mode: 'runpay', settlement_cycle: 'weekly' }], [bill])
+    api.post.mockResolvedValue({ data: null })
+    const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
+    await flushPromises()
+    expect(w.text()).toContain('dedicatedLine.weekly')
+    expect(w.text()).toContain('$1.50')
+    expect(w.text()).toContain('12/27 23:59')
+    expect(w.text()).not.toContain('12/28 00:00')
+    await w.get('button.btn-primary.btn-xs').trigger('click')
+    expect(api.post).not.toHaveBeenCalled()
+    w.getComponent(ConfirmDialog).vm.$emit('confirm')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/admin/dedicated-lines/users/4/bills/91/settle')
     w.unmount()
   })
 })

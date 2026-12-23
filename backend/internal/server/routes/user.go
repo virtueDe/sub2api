@@ -53,6 +53,8 @@ func RegisterUserRoutes(
 			user.GET("/api-keys/:id/usage/daily", panelRateLimiter.Heavy(), h.Usage.GetMyAPIKeyDailyUsage)
 			user.GET("/platform-quotas", h.User.GetMyPlatformQuotas)
 			user.GET("/dedicated-line", h.DedicatedLine.Mine)
+			user.GET("/dedicated-line/billing-summary", h.DedicatedLine.BillingSummary)
+			user.GET("/dedicated-line/bills", h.DedicatedLine.MyBills)
 			user.GET("/dedicated-line/usage", h.DedicatedLine.UsageBatches)
 			user.GET("/dedicated-line/usage/:id", h.DedicatedLine.UsageRecords)
 			user.POST("/dedicated-line/transfers", panelRateLimiter.Heavy(), h.DedicatedLine.Transfer)

@@ -29,8 +29,12 @@ const button = (w: ReturnType<typeof mount>, key: string) => w.findAll('button')
 describe('dedicated line usage publication', () => {
   beforeEach(() => { vi.resetAllMocks() })
 
-  it('opens for an enabled line, previews all pages, checks ownership and submits exactly once', async () => {
-    api.get.mockResolvedValue({ data: [{ ...config, id: 4, name: 'First' }, config] })
+  it.each(['quota', 'runpay'])('previews all pages, checks ownership and submits an enabled %s line exactly once', async billing_mode => {
+    api.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith('/bills')
+        ? { items: [], total: 0, page: 1, page_size: 20 }
+        : [{ ...config, id: 4, name: 'First' }, { ...config, billing_mode, settlement_cycle: 'daily' }]
+    }))
     api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: batch })
     const w = mount(DedicatedLineModal, { props: { user }, global })
     await flushPromises()
@@ -98,16 +102,29 @@ describe('dedicated line usage publication', () => {
   })
 
   it('shows only published batches, changes pages and periods and never renders cost fields', async () => {
-    api.get.mockResolvedValueOnce({ data: [{ ...config, balance: '0', id: 5, sale_price: '2' }] })
-      .mockResolvedValueOnce({ data: [batch, { ...batch, id: 4, token_name: 'other', count: 1 }] })
-      .mockResolvedValueOnce({ data: { page: 1, items: [row] } })
-      .mockResolvedValueOnce({ data: { page: 2, items: [{ ...row, model: 'page-two' }] } })
-      .mockResolvedValueOnce({ data: { page: 1, items: [{ ...row, model: 'other-batch' }] } })
+    api.get.mockImplementation(async (url: string, options?: { params: { page: number } }) => {
+      switch (url) {
+        case '/user/dedicated-line':
+          return { data: [{ ...config, balance: '0' }] }
+        case '/user/dedicated-line/billing-summary':
+          return { data: { has_runpay: false, unpaid_periods: 0, by_line: {} } }
+        case '/user/dedicated-line/usage':
+          return { data: [batch, { ...batch, id: 4, token_name: 'other', count: 1 }] }
+        case '/user/dedicated-line/usage/5':
+          return options?.params.page === 2
+            ? { data: { page: 2, items: [{ ...row, model: 'page-two' }] } }
+            : { data: { page: 1, items: [row] } }
+        case '/user/dedicated-line/usage/4':
+          return { data: { page: 1, items: [{ ...row, model: 'other-batch' }] } }
+        default:
+          throw new Error('Unexpected request ' + url)
+      }
+    })
     const w = mount(DedicatedLineCard, { global })
     await flushPromises()
     await button(w, 'usage.history').trigger('click')
     await flushPromises()
-    expect(api.get.mock.calls[1][0]).toBe('/user/dedicated-line/usage')
+    expect(api.get).toHaveBeenCalledWith('/user/dedicated-line/usage')
     expect(w.text()).toContain(batch.start)
     expect(w.text()).toContain('demo-model')
     expect(w.text()).not.toContain('SECRET_FEE')
@@ -123,6 +140,46 @@ describe('dedicated line usage publication', () => {
     expect(api.get).toHaveBeenLastCalledWith('/user/dedicated-line/usage/4', { params: { page: 1, page_size: 20 } })
     expect(w.text()).toContain('other-batch')
     expect(w.text()).not.toContain('page-two')
+    w.unmount()
+  })
+
+  it('opens the selected runpay key’s own published records even when masked tails match', async () => {
+    const first = { id: 5, revision: 2, name: 'First', billing_mode: 'runpay', settlement_cycle: 'daily', sale_price: '2', key_tail: '4321' }
+    const second = { ...first, id: 6, name: 'Second', settlement_cycle: 'weekly' }
+    api.get.mockImplementation(async (url: string) => {
+      switch (url) {
+        case '/user/dedicated-line':
+          return { data: [first, second] }
+        case '/user/dedicated-line/billing-summary':
+          return { data: { has_runpay: true, unpaid_periods: 3, by_line: {
+            5: { revision: 2, unpaid_periods: 2 }, 6: { revision: 2, unpaid_periods: 1 }
+          } } }
+        case '/user/dedicated-line/usage':
+          return { data: [{ ...batch, line_name: 'First' }, { ...batch, id: 98, line_id: 6, line_name: 'Second' }] }
+        case '/user/dedicated-line/usage/5':
+          return { data: { page: 1, items: [{ ...row, model: 'first-model' }] } }
+        case '/user/dedicated-line/usage/98':
+          return { data: { page: 1, items: [{ ...row, model: 'second-model' }] } }
+        default:
+          throw new Error('Unexpected request ' + url)
+      }
+    })
+    const w = mount(DedicatedLineCard, { global })
+    await flushPromises()
+    const cards = w.findAll('section')
+    expect(cards).toHaveLength(2)
+    for (const index of [1, 0]) {
+      await cards[index].findAll('button').find(el => el.text().includes('usage.history'))!.trigger('click')
+      await flushPromises()
+      const history = w.getComponent(DedicatedLineUsageHistory)
+      expect(history.findAll('option')).toHaveLength(1)
+      expect(history.text()).toContain(index ? 'Second · Key ••••4321' : 'First · Key ••••4321')
+      expect(history.text()).toContain(index ? 'second-model' : 'first-model')
+      expect(history.text()).not.toContain(index ? 'first-model' : 'second-model')
+      expect(history.text()).not.toContain('SECRET_FEE')
+      history.vm.$emit('close')
+      await flushPromises()
+    }
     w.unmount()
   })
 

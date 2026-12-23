@@ -69,6 +69,29 @@ func (h *DedicatedLineHandler) Mine(c *gin.Context) {
 	lineRespond(c, view, err)
 }
 
+func (h *DedicatedLineHandler) BillingSummary(c *gin.Context) {
+	id := lineSubject(c)
+	if id == 0 {
+		return
+	}
+	view, err := h.lines.BillingSummary(c.Request.Context(), id)
+	lineRespond(c, view, err)
+}
+
+func (h *DedicatedLineHandler) MyBills(c *gin.Context) {
+	userID := lineSubject(c)
+	if userID == 0 {
+		return
+	}
+	var query service.UserRunpayBillQuery
+	if err := c.ShouldBindQuery(&query); err != nil {
+		response.BadRequest(c, "Invalid bill query")
+		return
+	}
+	view, err := h.lines.UserRunpayBills(c.Request.Context(), userID, query)
+	lineRespond(c, view, err)
+}
+
 func (h *DedicatedLineHandler) Transfer(c *gin.Context) {
 	var input struct {
 		LineID   int64           `json:"line_id"`
@@ -90,6 +113,40 @@ func (h *DedicatedLineHandler) Admin(c *gin.Context) {
 	}
 	view, err := h.lines.Admin(c.Request.Context(), id)
 	lineRespond(c, view, err)
+}
+
+func (h *DedicatedLineHandler) Bills(c *gin.Context) {
+	userID := lineID(c)
+	if userID == 0 {
+		return
+	}
+	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if err != nil || page < 1 {
+		response.BadRequest(c, "Invalid page")
+		return
+	}
+	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	if err != nil || pageSize < 1 || pageSize > 100 {
+		response.BadRequest(c, "Invalid page size")
+		return
+	}
+	view, err := h.lines.RunpayBills(c.Request.Context(), userID, page, pageSize)
+	lineRespond(c, view, err)
+}
+
+func (h *DedicatedLineHandler) SettleBill(c *gin.Context) {
+	adminID := lineSubject(c)
+	userID := lineID(c)
+	billID, err := strconv.ParseInt(c.Param("billID"), 10, 64)
+	if adminID == 0 || userID == 0 {
+		return
+	}
+	if err != nil || billID < 1 {
+		response.BadRequest(c, "Invalid bill ID")
+		return
+	}
+	middleware.SetAuditAction(c, "admin.dedicated_line.bill.settle")
+	lineRespond(c, nil, h.lines.SettleRunpayBill(c.Request.Context(), userID, billID, adminID))
 }
 
 func (h *DedicatedLineHandler) Configure(c *gin.Context) {

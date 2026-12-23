@@ -64,6 +64,7 @@ func TestDedicatedLineQuotaRejectsMissingOrInvalid(t *testing.T) {
 type lineTestRepo struct {
 	DedicatedLineRepository
 	line              *DedicatedLine
+	unpaidBills       []RunpayKeyBills
 	extraLines        []*DedicatedLine
 	notifyUser        *User
 	userClaims        map[string]int64
@@ -75,6 +76,7 @@ type lineTestRepo struct {
 	notificationStart chan struct{}
 	notificationBlock <-chan struct{}
 	monitorDue        chan struct{}
+	lineNotifyCalls   int
 }
 
 func (r *lineTestRepo) Get(_ context.Context, id int64) (*DedicatedLine, error) {
@@ -108,7 +110,24 @@ func (r *lineTestRepo) List(_ context.Context, userID int64) ([]*DedicatedLine, 
 	}
 	return lines, nil
 }
-func (r *lineTestRepo) ClaimCheck(context.Context, *DedicatedLine) (bool, error) { return false, nil }
+func (r *lineTestRepo) UnpaidRunpayBillsByKey(context.Context, int64) ([]RunpayKeyBills, error) {
+	return r.unpaidBills, nil
+}
+func (r *lineTestRepo) RecordRunpayBilling(context.Context, int64, int64, time.Time) (*DedicatedLineBill, error) {
+	return nil, nil
+}
+func (r *lineTestRepo) ListRunpayBills(_ context.Context, _ int64, page, pageSize int) (DedicatedLineBillPage, error) {
+	return DedicatedLineBillPage{Items: []DedicatedLineBill{}, Page: page, PageSize: pageSize}, nil
+}
+func (r *lineTestRepo) SettleRunpayBill(context.Context, int64, int64, int64) error { return nil }
+func (r *lineTestRepo) DueRunpayBillNotifications(context.Context) ([]DedicatedLineBill, error) {
+	return nil, nil
+}
+func (r *lineTestRepo) ClaimRunpayBillNotification(context.Context, int64, string) (bool, error) {
+	return false, nil
+}
+func (r *lineTestRepo) MarkRunpayBillNotified(context.Context, int64, string) error { return nil }
+func (r *lineTestRepo) ClaimCheck(context.Context, *DedicatedLine) (bool, error)    { return false, nil }
 func (r *lineTestRepo) ClaimAlert(_ context.Context, l *DedicatedLine) (bool, error) {
 	if r.claimed[l.ID] {
 		return false, nil
@@ -127,6 +146,7 @@ func (r *lineTestRepo) MarkAlerted(_ context.Context, l *DedicatedLine) error {
 	return nil
 }
 func (r *lineTestRepo) LineNotifyUser(context.Context, int64) (*User, error) {
+	r.lineNotifyCalls++
 	return r.notifyUser, nil
 }
 func (r *lineTestRepo) ClaimUserAlert(_ context.Context, l *DedicatedLine, hash string, _ decimal.Decimal) (int64, error) {
@@ -259,18 +279,84 @@ func TestDedicatedLineMineListsEachLineAndEstimatesFromItsPrice(t *testing.T) {
 				LineSettings: LineSettings{Cost: decimal.RequireFromString("0.25"), Sale: decimal.RequireFromString("0.7")}, Quota: LineQuota{Available: 500000}},
 			{ID: 13, UserID: 42, Enabled: false},
 			{ID: 14, UserID: 43, Enabled: true},
+			{ID: 15, UserID: 42, Enabled: true, CheckedAt: &now,
+				LineSettings:       LineSettings{BillingMode: DedicatedLineBillingRunpay, SettlementCycle: DedicatedLineSettlementWeekly, Cost: decimal.NewFromInt(2), Sale: decimal.NewFromInt(3)},
+				BillingPeriodStart: &now, BillingPeriodUsed: 1000000,
+				BillingCost: decimal.NewFromInt(2), BillingSale: decimal.NewFromInt(3),
+				KeyTail: "A9b2", EncryptedKey: "secret", KeyDigest: "private-digest", Quota: LineQuota{Used: 9500000, Available: 999999}},
 		},
 	}
 	s := DedicatedLineService{repo: r}
 	lines, err := s.Mine(context.Background(), 42)
 	require.NoError(t, err)
-	require.Len(t, lines, 2)
+	require.Len(t, lines, 3)
 	require.EqualValues(t, 11, lines[0].ID)
 	require.Equal(t, "4", lines[0].SalePrice.String())
 	require.Equal(t, "2", lines[0].Estimated.String())
 	require.EqualValues(t, 12, lines[1].ID)
 	require.Equal(t, "0.7", lines[1].SalePrice.String())
 	require.Equal(t, "4", lines[1].Estimated.String())
+	runpay := lines[2]
+	require.EqualValues(t, 15, runpay.ID)
+	require.Equal(t, DedicatedLineBillingRunpay, runpay.BillingMode)
+	require.Equal(t, DedicatedLineSettlementWeekly, runpay.SettlementCycle)
+	require.Equal(t, "3", runpay.UsedAmount.String())
+	require.Equal(t, "1", runpay.GeneratedCount.String())
+	require.Nil(t, runpay.Quota)
+	require.Nil(t, runpay.Balance)
+	require.Equal(t, "A9b2", runpay.KeyTail)
+	runpayJSON, err := json.Marshal(runpay)
+	require.NoError(t, err)
+	require.Contains(t, string(runpayJSON), `"key_tail":"A9b2"`)
+	for _, hidden := range []string{"balance", "quota", "remaining", "private-digest", "secret", "endpoint", "cost_price"} {
+		require.NotContains(t, string(runpayJSON), hidden)
+	}
+}
+
+func TestDedicatedLineBillingSummarySeparatesCurrentAndPreviousKeys(t *testing.T) {
+	settings := LineSettings{BillingMode: DedicatedLineBillingRunpay, Revision: 7}
+	r := &lineTestRepo{
+		extraLines: []*DedicatedLine{
+			{ID: 15, UserID: 42, Enabled: true, KeyDigest: "digest-current", KeyTail: "abcd", LineSettings: settings},
+			{ID: 16, UserID: 42, Enabled: true, KeyDigest: "digest-second", KeyTail: "abcd", LineSettings: settings},
+			{ID: 17, UserID: 42, Enabled: true, KeyDigest: "digest-empty", LineSettings: settings},
+			{ID: 18, UserID: 42, Enabled: false, KeyDigest: "digest-disabled", LineSettings: settings},
+			{ID: 19, UserID: 42, Enabled: true, LineSettings: LineSettings{BillingMode: DedicatedLineBillingQuota}},
+		},
+		unpaidBills: []RunpayKeyBills{
+			{LineID: 15, KeyDigest: "digest-current", KeyTail: "abcd", UnpaidPeriods: 2},
+			{LineID: 16, KeyDigest: "digest-second", KeyTail: "abcd", UnpaidPeriods: 3},
+			{LineID: 15, KeyDigest: "digest-old", KeyTail: "abcd", Name: "Previous", UnpaidPeriods: 1},
+			{LineID: 18, KeyDigest: "digest-disabled", KeyTail: "efgh", Name: "Disabled", UnpaidPeriods: 4},
+		},
+	}
+	s := DedicatedLineService{repo: r}
+	summary, err := s.BillingSummary(context.Background(), 42)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, summary.UnpaidPeriods)
+	require.True(t, summary.HasRunpay)
+	require.Equal(t, map[int64]RunpayLineCount{
+		15: {Revision: 7, UnpaidPeriods: 2},
+		16: {Revision: 7, UnpaidPeriods: 3},
+		17: {Revision: 7, UnpaidPeriods: 0},
+	}, summary.ByLine)
+	require.Equal(t, r.unpaidBills[2:], summary.PreviousKeys)
+	data, err := json.Marshal(summary)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "digest")
+	require.NotContains(t, string(data), "balance")
+}
+
+func TestDedicatedLineMonitorSkipsQuotaBalanceEmailForRunpay(t *testing.T) {
+	now := time.Now()
+	repo := &lineTestRepo{line: &DedicatedLine{
+		ID: 25, UserID: 42, Enabled: true, CheckedAt: &now,
+		LineSettings: LineSettings{BillingMode: DedicatedLineBillingRunpay},
+		Quota:        LineQuota{Granted: 100, Used: 99, Available: 1},
+	}}
+	service := DedicatedLineService{repo: repo}
+	require.NoError(t, service.monitor(context.Background(), 25))
+	require.Zero(t, repo.lineNotifyCalls)
 }
 
 func TestDedicatedLineEstimatedImages(t *testing.T) {

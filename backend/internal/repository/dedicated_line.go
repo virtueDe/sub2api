@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
@@ -19,6 +20,8 @@ func NewDedicatedLineRepository(db *sql.DB) service.DedicatedLineRepository {
 
 const dedicatedLineSelect = `SELECT l.id,l.user_id,l.name,l.endpoint,l.encrypted_key,l.key_digest,l.key_tail,
  l.cost_price,l.sale_price,l.revision,l.enabled,l.checked_at,l.query_failed,l.exhausted_at,
+ l.billing_mode,l.settlement_cycle,l.billing_period_start,l.billing_period_used,
+ COALESCE(l.billing_cost_price,0),COALESCE(l.billing_sale_price,0),
  COALESCE(l.granted,0),COALESCE(l.used,0),COALESCE(l.available,0),l.unlimited,u.balance,
  COALESCE(t.id,0),COALESCE(t.status,''),COALESCE(t.amount,0),COALESCE(t.created_at,l.updated_at),t.processed_at
  FROM dedicated_lines l JOIN users u ON u.id=l.user_id AND u.deleted_at IS NULL
@@ -32,6 +35,7 @@ func scanDedicatedLine(row dedicatedLineScanner) (*service.DedicatedLine, error)
 	var t service.LineTransfer
 	err := row.Scan(&l.ID, &l.UserID, &l.Name, &l.Endpoint, &l.EncryptedKey, &l.KeyDigest, &l.KeyTail,
 		&l.Cost, &l.Sale, &l.Revision, &l.Enabled, &l.CheckedAt, &l.Failed, &l.ExhaustedAt,
+		&l.BillingMode, &l.SettlementCycle, &l.BillingPeriodStart, &l.BillingPeriodUsed, &l.BillingCost, &l.BillingSale,
 		&l.Quota.Granted, &l.Quota.Used, &l.Quota.Available, &l.Quota.Unlimited, &l.Balance,
 		&t.ID, &t.Status, &t.Amount, &t.CreatedAt, &t.ProcessedAt)
 	if err != nil {
@@ -83,35 +87,110 @@ func lineAffected(result sql.Result, err error) error {
 }
 
 func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.DedicatedLine) error {
+	if l.BillingMode == "" {
+		l.BillingMode = service.DedicatedLineBillingQuota
+	}
+	if l.SettlementCycle == "" {
+		l.SettlementCycle = service.DedicatedLineSettlementDaily
+	}
 	q := l.Quota
-	args := []any{l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale, q.Granted, q.Used, q.Available, q.Unlimited}
-	var err error
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	if l.Revision == 0 {
-		err = lineAffected(r.db.ExecContext(ctx, `INSERT INTO dedicated_lines
-  (user_id,name,endpoint,encrypted_key,key_digest,key_tail,model,cost_price,sale_price,granted,used,available,unlimited,checked_at,attempted_at,exhausted_at)
-  SELECT id,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,NOW(),NOW(),CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN NOW() END
-		  FROM users WHERE id=$1 AND deleted_at IS NULL`, args...))
+		err = lineAffected(tx.ExecContext(ctx, `INSERT INTO dedicated_lines
+  (user_id,name,endpoint,encrypted_key,key_digest,key_tail,model,cost_price,sale_price,granted,used,available,unlimited,checked_at,attempted_at,exhausted_at,
+   billing_mode,settlement_cycle,billing_period_start,billing_period_used,billing_cost_price,billing_sale_price)
+  SELECT id,$2,$3,$4,$5,$6,'',$7,$8,$9,$10,$11,$12,NOW(),NOW(),CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN NOW() END,
+   $13::varchar,$14::varchar,CASE WHEN $13::varchar='runpay' THEN NOW() END,0,CASE WHEN $13::varchar='runpay' THEN $7::numeric END,CASE WHEN $13::varchar='runpay' THEN $8::numeric END
+  FROM users WHERE id=$1 AND deleted_at IS NULL`, l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale,
+			q.Granted, q.Used, q.Available, q.Unlimited, l.BillingMode, l.SettlementCycle))
 	} else {
-		err = r.updateQuota(ctx, l, &q, `UPDATE dedicated_lines SET
+		var old service.DedicatedLine
+		err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,endpoint,key_digest,key_tail,cost_price,sale_price,billing_mode,settlement_cycle,
+  billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),COALESCE(used,0)
+  FROM dedicated_lines WHERE user_id=$1 AND id=$2 AND revision=$3
+  AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR UPDATE`,
+			l.UserID, l.ID, l.Revision).Scan(&old.ID, &old.UserID, &old.Name, &old.Endpoint, &old.KeyDigest, &old.KeyTail,
+			&old.Cost, &old.Sale, &old.BillingMode, &old.SettlementCycle, &old.BillingPeriodStart, &old.BillingPeriodUsed,
+			&old.BillingCost, &old.BillingSale, &old.Quota.Used)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = service.ErrLineChanged
+		}
+		if err == nil && old.BillingMode == service.DedicatedLineBillingRunpay &&
+			(l.BillingMode != old.BillingMode || l.SettlementCycle != old.SettlementCycle || l.KeyDigest != old.KeyDigest || l.Endpoint != old.Endpoint) {
+			if l.KeyDigest == old.KeyDigest && l.Endpoint == old.Endpoint {
+				if q.Used >= old.Quota.Used {
+					old.BillingPeriodUsed += q.Used - old.Quota.Used
+				} else {
+					old.BillingPeriodUsed += q.Used
+				}
+			}
+			err = insertRunpayBillTx(ctx, tx, &old, time.Now(), old.BillingPeriodUsed, false)
+		}
+		if err == nil {
+			unchangedRunpayTerms := `enabled AND billing_mode='runpay' AND $13::varchar='runpay' AND key_digest=$5 AND endpoint=$3 AND settlement_cycle=$14::varchar`
+			err = updateLineQuotaTx(ctx, tx, l, &q, `UPDATE dedicated_lines SET
   name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,cost_price=$7,sale_price=$8,
-  granted=$9,used=$10,available=$11,unlimited=$12,enabled=true,revision=revision+1,
-  checked_at=NOW(),attempted_at=NOW(),updated_at=NOW(),query_failed=false,
+  granted=$9,used=$10,available=$11,unlimited=$12,billing_mode=$13::varchar,settlement_cycle=$14::varchar,
+  billing_period_start=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_period_start ELSE NOW() END END,
+  billing_period_used=CASE WHEN `+unchangedRunpayTerms+` THEN billing_period_used + CASE WHEN $10::bigint>=COALESCE(used,$10::bigint) THEN $10::bigint-COALESCE(used,$10::bigint) ELSE $10::bigint END ELSE 0 END,
+  billing_cost_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_cost_price ELSE $7::numeric END END,
+  billing_sale_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_sale_price ELSE $8::numeric END END,
+  enabled=true,revision=revision+1,checked_at=NOW(),attempted_at=NOW(),updated_at=NOW(),query_failed=false,
   exhausted_at=CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN COALESCE(CASE WHEN key_digest=$5 THEN exhausted_at END,NOW()) END,
   alert_claimed_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alert_claimed_at END,
   alerted_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alerted_at END
-	  WHERE user_id=$1 AND id=$14 AND revision=$13 AND NOT EXISTS
-	  (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$14 AND status='pending') RETURNING id`, append(append(args, l.Revision), l.ID)...)
+  WHERE user_id=$1 AND id=$16 AND revision=$15 AND NOT EXISTS
+  (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$16 AND status='pending') RETURNING id`,
+				l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale,
+				q.Granted, q.Used, q.Available, q.Unlimited, l.BillingMode, l.SettlementCycle, l.Revision, l.ID)
+		}
 	}
 	if isUniqueConstraintViolation(err) {
 		return service.ErrLineDuplicate
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, lineID, revision int64) error {
-	return lineAffected(r.db.ExecContext(ctx, `UPDATE dedicated_lines SET enabled=false,revision=revision+1,updated_at=NOW()
-	  WHERE user_id=$1 AND id=$2 AND revision=$3 AND enabled AND NOT EXISTS
-	  (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending')`, userID, lineID, revision))
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	line := &service.DedicatedLine{}
+	err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,key_digest,key_tail,billing_mode,settlement_cycle,billing_period_start,billing_period_used,
+ COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0)
+ FROM dedicated_lines WHERE user_id=$1 AND id=$2 AND revision=$3 AND enabled
+ AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR UPDATE`, userID, lineID, revision).Scan(
+		&line.ID, &line.UserID, &line.Name, &line.KeyDigest, &line.KeyTail, &line.BillingMode, &line.SettlementCycle, &line.BillingPeriodStart,
+		&line.BillingPeriodUsed, &line.BillingCost, &line.BillingSale)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrLineChanged
+	}
+	if err != nil {
+		return err
+	}
+	if line.BillingMode == service.DedicatedLineBillingRunpay {
+		if err = insertRunpayBillTx(ctx, tx, line, time.Now(), line.BillingPeriodUsed, false); err != nil {
+			return err
+		}
+	}
+	if err = lineAffected(tx.ExecContext(ctx, `UPDATE dedicated_lines SET enabled=false,revision=revision+1,updated_at=NOW(),
+ billing_period_start=CASE WHEN billing_mode='runpay' THEN NOW() ELSE billing_period_start END,
+ billing_period_used=CASE WHEN billing_mode='runpay' THEN 0 ELSE billing_period_used END,
+ billing_cost_price=CASE WHEN billing_mode='runpay' THEN cost_price ELSE billing_cost_price END,
+ billing_sale_price=CASE WHEN billing_mode='runpay' THEN sale_price ELSE billing_sale_price END
+	 WHERE user_id=$1 AND id=$2 AND revision=$3 AND enabled`, userID, lineID, revision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *dedicatedLineRepository) Due(ctx context.Context) ([]int64, error) {
@@ -153,8 +232,16 @@ func (r *dedicatedLineRepository) RecordCheck(ctx context.Context, l *service.De
 		_, err := r.db.ExecContext(ctx, `UPDATE dedicated_lines SET query_failed=true WHERE id=$1 AND revision=$2 AND enabled`, l.ID, l.Revision)
 		return err
 	}
-	err := r.updateQuota(ctx, l, q, `UPDATE dedicated_lines SET checked_at=NOW(),query_failed=false,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = updateLineQuotaTx(ctx, tx, l, q, `UPDATE dedicated_lines SET checked_at=NOW(),query_failed=false,
  granted=$3,used=$4,available=$5,unlimited=$6,
+ billing_period_used=CASE WHEN billing_mode='runpay' AND billing_period_start IS NOT NULL THEN
+   billing_period_used + CASE WHEN $4::bigint>=COALESCE(used,$4::bigint) THEN $4::bigint-COALESCE(used,$4::bigint) ELSE $4::bigint END
+   ELSE billing_period_used END,
  exhausted_at=CASE WHEN $5::bigint=0 AND NOT $6::boolean THEN COALESCE(exhausted_at,NOW()) END,
  alert_claimed_at=CASE WHEN $5=0 AND NOT $6 THEN alert_claimed_at END,
  alerted_at=CASE WHEN $5=0 AND NOT $6 THEN alerted_at END
@@ -162,20 +249,18 @@ func (r *dedicatedLineRepository) RecordCheck(ctx context.Context, l *service.De
 	if errors.Is(err, service.ErrLineChanged) {
 		return nil // An in-flight check was superseded by a configuration change.
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Pulling quota from the dashboard, saving a binding and polling must all
 // re-arm alerts atomically with the successful observation. A failed query
 // never reaches this path. A partial top-up only re-arms exhaustion.
-func (r *dedicatedLineRepository) updateQuota(ctx context.Context, l *service.DedicatedLine, q *service.LineQuota, query string, args ...any) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+func updateLineQuotaTx(ctx context.Context, tx *sql.Tx, l *service.DedicatedLine, q *service.LineQuota, query string, args ...any) error {
 	var id int64
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&id)
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrLineChanged
 	}
@@ -185,10 +270,7 @@ func (r *dedicatedLineRepository) updateQuota(ctx context.Context, l *service.De
 	_, err = tx.ExecContext(ctx, `DELETE FROM dedicated_line_user_alerts
  WHERE line_id=$1 AND (key_digest<>$2 OR $3 OR threshold<=$4)`,
 		id, l.KeyDigest, q.Unlimited, l.SaleAmount(q.Available))
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 
 // Load notification preferences without exposing unverified login addresses.

@@ -14,13 +14,19 @@
             <tr>
               <td style="font-size:16px;font-weight:bold;word-break:break-all">{{.SiteName}} <span style="color:#778694;font-size:13px;font-weight:normal"> / 专线服务</span></td>
               <td align="right" width="88" style="font-size:13px;font-weight:bold">
-                {{if .TransferID}}<span style="color:#05675b;background:#e2f6ef;padding:5px 12px;border-radius:20px">待处理</span>
+                {{if .Billing}}<span style="color:#a73b14;background:#ffede1;padding:5px 12px;border-radius:20px">{{if .ReviewRequired}}需核对{{else}}新账单{{end}}</span>
+                {{else if .TransferID}}<span style="color:#05675b;background:#e2f6ef;padding:5px 12px;border-radius:20px">待处理</span>
                 {{else}}<span style="color:#a73b14;background:#ffede1;padding:5px 12px;border-radius:20px">{{if .Customer}}余额提醒{{else}}额度告警{{end}}</span>{{end}}
               </td>
             </tr>
           </table>
-          <h1 style="font-size:23px;line-height:1.4;margin:24px 0 16px">{{if .Customer}}{{.Subject}}{{else if .TransferID}}专线余额转移申请 <span style="color:#657687">#{{.TransferID}}</span>{{else}}专线额度已用尽{{end}}</h1>
-          {{if .TransferID}}
+          <h1 style="font-size:23px;line-height:1.4;margin:24px 0 16px">{{if .Billing}}{{.Subject}}{{else if .Customer}}{{.Subject}}{{else if .TransferID}}专线余额转移申请 <span style="color:#657687">#{{.TransferID}}</span>{{else}}专线额度已用尽{{end}}</h1>
+          {{if .Billing}}
+          <div style="background:#edf9f5;color:#075f53;padding:16px 20px;border-radius:10px">
+            <div style="font-size:14px">{{if .ReviewRequired}}本期应结金额（需管理员核对）{{else}}本期应结金额{{end}}</div>
+            <div style="font-size:32px;font-weight:bold;line-height:1.4;word-break:break-all">${{.BillAmount}} <span style="font-size:15px">USD</span></div>
+          </div>
+          {{else if .TransferID}}
           <div style="background:#edf9f5;color:#075f53;padding:16px 20px;border-radius:10px">
             <div style="font-size:14px">应加专线额度（约）</div>
             <div style="font-size:32px;font-weight:bold;line-height:1.4;word-break:break-all">${{.Credit}} <span style="font-size:15px">USD</span></div>
@@ -34,6 +40,20 @@
           </div>
           {{end}}
           <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;table-layout:fixed;margin-top:12px">
+            {{if .Billing}}
+            {{if not .Customer}}<tr><td width="96" style="color:#5a6b7b;padding:8px 0">用户 ID</td><td align="right">{{.UserID}}</td></tr>{{end}}
+            <tr><td width="96" style="color:#5a6b7b;padding:8px 0">专线名称</td><td align="right" style="word-break:break-all">{{.LineName}}</td></tr>
+            {{if not .Customer}}<tr><td style="color:#5a6b7b;padding:8px 0">Key 尾号</td><td align="right" style="font-family:Consolas,monospace">•••• {{.KeyTail}}</td></tr>{{end}}
+            <tr><td style="color:#5a6b7b;padding:8px 0">结算方式</td><td align="right">{{.Cycle}}</td></tr>
+            <tr><td style="color:#5a6b7b;padding:8px 0">账期</td><td align="right">{{.PeriodStart}} 至 {{.PeriodEnd}}</td></tr>
+            <tr><td style="color:#5a6b7b;padding:8px 0">使用额度</td><td align="right">{{.BillUnits}}</td></tr>
+            {{if .Customer}}
+            <tr><td style="color:#5a6b7b;padding:8px 0">对客单价</td><td align="right">{{.SalePrice}}</td></tr>
+            {{else}}
+            <tr><td style="color:#5a6b7b;padding:8px 0">成本单价 / 对客单价</td><td align="right">{{.CostPrice}} / {{.SalePrice}}</td></tr>
+            {{end}}
+            <tr><td style="color:#5a6b7b;padding:8px 0">账单生成时间</td><td align="right">{{.EventTime}}</td></tr>
+            {{else}}
             {{if .TransferID}}
             <tr><td width="96" style="color:#5a6b7b;padding:8px 0">站内冻结金额</td><td align="right" style="word-break:break-all"><b>${{.Frozen}} USD</b></td></tr>
             <tr><td style="color:#5a6b7b;padding:8px 0">用户邮箱</td><td align="right" style="word-break:break-all">{{.Email}}</td></tr>
@@ -42,9 +62,12 @@
             <tr><td width="96" style="color:#5a6b7b;padding:8px 0">专线名称</td><td align="right" style="word-break:break-all">{{.LineName}}</td></tr>
             <tr><td style="color:#5a6b7b;padding:8px 0">Key 尾号</td><td align="right" style="font-family:Consolas,monospace">•••• {{.KeyTail}}</td></tr>
             <tr><td style="color:#5a6b7b;padding:8px 0">{{if .TransferID}}提交时间{{else}}检测时间{{end}}</td><td align="right">{{.EventTime}}</td></tr>
+            {{end}}
           </table>
           <div style="border-top:1px solid #e3e9ee;margin-top:12px;padding-top:16px;font-size:14px;line-height:1.8">
-            {{if .Customer}}
+            {{if .Billing}}
+            {{if .ReviewRequired}}该账期包含额度查询缺口，金额按当前可确认的总使用量生成，请管理员人工核对后结清。{{else}}该账单已生成，请按账期核对结算金额。{{end}}
+            {{else if .Customer}}
             您可以在仪表盘查看专线余额，或申请将站内全部余额转入专线。转移需要管理员确认，提交后请留意处理进度。
             {{else if .TransferID}}
             请先在「用户管理 → 专线转移申请」核对申请 #{{.TransferID}} 仍待处理，再到专线后台按<b>原始额度</b>加款。加款成功后，回到申请列表点击「确认已转移」，结清冻结款。
@@ -53,8 +76,8 @@
             {{end}}
           </div>
           {{if .UsersURL}}<a href="{{.UsersURL}}" style="display:inline-block;margin-top:18px;padding:11px 22px;border-radius:8px;background:#173746;color:#fff;font-weight:bold;font-size:14px;text-decoration:none">前往用户管理 →</a>{{end}}
-          {{if .DashboardURL}}<a href="{{.DashboardURL}}" style="display:inline-block;margin-top:18px;padding:11px 22px;border-radius:8px;background:#173746;color:#fff;font-weight:bold;font-size:14px;text-decoration:none">查看专线余额 →</a>{{end}}
-          {{if .Customer}}<div style="margin-top:20px;font-size:12px;color:#657687">专线与站内余额共用提醒设置。{{if .UnsubscribeURL}}<a href="{{.UnsubscribeURL}}" style="color:#52697b">退订余额提醒</a>{{else}}您可以在个人设置中关闭余额提醒。{{end}}</div>{{end}}
+          {{if .DashboardURL}}<a href="{{.DashboardURL}}" style="display:inline-block;margin-top:18px;padding:11px 22px;border-radius:8px;background:#173746;color:#fff;font-weight:bold;font-size:14px;text-decoration:none">{{if .Billing}}查看跑付账单状态 →{{else}}查看专线余额 →{{end}}</a>{{end}}
+          {{if and .Customer (not .Billing)}}<div style="margin-top:20px;font-size:12px;color:#657687">专线与站内余额共用提醒设置。{{if .UnsubscribeURL}}<a href="{{.UnsubscribeURL}}" style="color:#52697b">退订余额提醒</a>{{else}}您可以在个人设置中关闭余额提醒。{{end}}</div>{{end}}
         </td></tr>
       </table>
     </td></tr>

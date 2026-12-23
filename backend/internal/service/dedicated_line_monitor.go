@@ -34,6 +34,7 @@ func (s *DedicatedLineService) run(ctx context.Context) {
 			})
 		}
 		_ = batch.Wait()
+		s.processRunpayBillNotifications(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -73,7 +74,7 @@ func (s *DedicatedLineService) monitor(ctx context.Context, lineID int64) error 
 	if l.ExhaustedAt != nil {
 		adminErr = s.alert(ctx, l)
 	}
-	if checkErr == nil && !l.Failed && !l.Quota.Unlimited {
+	if checkErr == nil && !l.Failed && !l.Quota.Unlimited && l.BillingMode != DedicatedLineBillingRunpay {
 		userErr = s.notifyLineUser(ctx, l)
 	}
 	return errors.Join(checkErr, adminErr, userErr)
