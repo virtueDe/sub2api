@@ -54,20 +54,22 @@ type DedicatedLineRepository interface {
 	UnpaidRunpayBillsByKey(context.Context, int64) ([]RunpayKeyBills, error)
 	ListUserRunpayBills(context.Context, int64, UserRunpayBillQuery) (UserRunpayBillPage, error)
 	ListRunpayBills(context.Context, int64, int, int) (DedicatedLineBillPage, error)
-	SettleRunpayBill(context.Context, int64, int64, int64) error
+	SettleRunpayBill(context.Context, int64, int64, int64, int64) error
 	DueRunpayBillNotifications(context.Context) ([]DedicatedLineBill, error)
 	ClaimRunpayBillNotification(context.Context, int64, string) (bool, error)
 	MarkRunpayBillNotified(context.Context, int64, string) error
 }
 
 type LineSettings struct {
-	Name            string          `json:"name"`
-	Endpoint        string          `json:"endpoint"`
-	Cost            decimal.Decimal `json:"cost_price"`
-	Sale            decimal.Decimal `json:"sale_price"`
-	BillingMode     string          `json:"billing_mode"`
-	SettlementCycle string          `json:"settlement_cycle"`
-	Revision        int64           `json:"revision"`
+	SettlementMethod string           `json:"settlement_method"`
+	ModelPrices      []LineModelPrice `json:"model_prices"`
+	Name             string           `json:"name"`
+	Endpoint         string           `json:"endpoint"`
+	Cost             decimal.Decimal  `json:"cost_price"`
+	Sale             decimal.Decimal  `json:"sale_price"`
+	BillingMode      string           `json:"billing_mode"`
+	SettlementCycle  string           `json:"settlement_cycle"`
+	Revision         int64            `json:"revision"`
 }
 
 type LineInput struct {
@@ -108,6 +110,9 @@ type DedicatedLine struct {
 	BillingPeriodUsed                int64
 	BillingCost                      decimal.Decimal
 	BillingSale                      decimal.Decimal
+	RecordAmount                     decimal.Decimal
+	RecordCount                      int64
+	RecordUpdatedAt                  *time.Time
 	CheckedAt, ExhaustedAt           *time.Time
 	Latest                           *LineTransfer
 	Balance                          decimal.Decimal
@@ -129,21 +134,24 @@ type LineSaleQuota struct {
 }
 
 type LineUserView struct {
-	ID              int64            `json:"id"`
-	Name            string           `json:"name"`
-	KeyTail         string           `json:"key_tail,omitempty"`
-	SalePrice       decimal.Decimal  `json:"sale_price"`
-	Estimated       *decimal.Decimal `json:"estimated_count,omitempty"`
-	BillingMode     string           `json:"billing_mode,omitempty"`
-	SettlementCycle string           `json:"settlement_cycle,omitempty"`
-	UsedAmount      *decimal.Decimal `json:"used_amount,omitempty"`
-	GeneratedCount  *decimal.Decimal `json:"generated_count,omitempty"`
-	Revision        int64            `json:"revision"`
-	Quota           *LineSaleQuota   `json:"quota,omitempty"`
-	CheckedAt       *time.Time       `json:"checked_at,omitempty"`
-	Failed          bool             `json:"failed"`
-	Balance         *decimal.Decimal `json:"balance,omitempty"`
-	Latest          *LineTransfer    `json:"latest,omitempty"`
+	SettlementMethod string               `json:"settlement_method,omitempty"`
+	ModelPrices      []LineUserModelPrice `json:"model_prices,omitempty"`
+	UsageCount       *int64               `json:"usage_count,omitempty"`
+	ID               int64                `json:"id"`
+	Name             string               `json:"name"`
+	KeyTail          string               `json:"key_tail,omitempty"`
+	SalePrice        decimal.Decimal      `json:"sale_price"`
+	Estimated        *decimal.Decimal     `json:"estimated_count,omitempty"`
+	BillingMode      string               `json:"billing_mode,omitempty"`
+	SettlementCycle  string               `json:"settlement_cycle,omitempty"`
+	UsedAmount       *decimal.Decimal     `json:"used_amount,omitempty"`
+	GeneratedCount   *decimal.Decimal     `json:"generated_count,omitempty"`
+	Revision         int64                `json:"revision"`
+	Quota            *LineSaleQuota       `json:"quota,omitempty"`
+	CheckedAt        *time.Time           `json:"checked_at,omitempty"`
+	Failed           bool                 `json:"failed"`
+	Balance          *decimal.Decimal     `json:"balance,omitempty"`
+	Latest           *LineTransfer        `json:"latest,omitempty"`
 }
 
 type LinePreview struct {
@@ -170,7 +178,7 @@ func (l *DedicatedLine) userView() *LineUserView {
 		return l.runpayUserView(time.Now())
 	}
 	balance := l.Balance
-	v := &LineUserView{ID: l.ID, Name: l.Name, KeyTail: l.KeyTail, SalePrice: l.Sale, Revision: l.Revision, Balance: &balance, CheckedAt: l.CheckedAt, Failed: l.Failed}
+	v := &LineUserView{ID: l.ID, Name: l.Name, KeyTail: l.KeyTail, SalePrice: l.Sale, Revision: l.Revision, Balance: &balance, CheckedAt: l.CheckedAt, Failed: l.Failed, ModelPrices: l.userModelPrices()}
 	if l.CheckedAt != nil {
 		q := l.saleQuota()
 		v.Quota = &q
@@ -243,7 +251,7 @@ func lineEndpoint(raw string) (string, error) {
 		return "", errLineConfig
 	}
 	switch strings.TrimRight(u.Path, "/") {
-	case "", "/v1", "/api/usage/token":
+	case "", "/v1", "/v1/models", "/api/usage/token":
 	default:
 		return "", errLineConfig
 	}
@@ -252,13 +260,9 @@ func lineEndpoint(raw string) (string, error) {
 	return u.String(), nil
 }
 
-func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in LineInput, save bool) (*LinePreview, error) {
-	in.Name = strings.TrimSpace(in.Name)
+func (s *DedicatedLineService) prepareLine(ctx context.Context, userID int64, in LineInput) (*DedicatedLine, error) {
 	in.Key = strings.TrimSpace(in.Key)
-	priceOK := func(p decimal.Decimal) bool {
-		return p.IsPositive() && p.Exponent() >= -8 && p.Exponent() <= 11 && p.LessThan(decimal.New(1, 12))
-	}
-	if in.LineID < 0 || in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || !priceOK(in.Cost) || !priceOK(in.Sale) || len(in.Endpoint) > 1024 {
+	if in.LineID < 0 || len(in.Endpoint) > 1024 {
 		return nil, errLineConfig
 	}
 	ep, err := lineEndpoint(in.Endpoint)
@@ -293,6 +297,15 @@ func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in L
 	if (old == nil && in.Revision != 0) || (old != nil && in.Revision != old.Revision) {
 		return nil, ErrLineChanged
 	}
+	if in.SettlementMethod == "" {
+		in.SettlementMethod = LineMethodQuota
+		if old != nil && old.BillsFromRecords() && in.BillingMode == DedicatedLineBillingRunpay {
+			in.SettlementMethod = LineMethodRecords
+		}
+	}
+	if in.SettlementMethod != LineMethodQuota && (in.SettlementMethod != LineMethodRecords || in.BillingMode != DedicatedLineBillingRunpay) {
+		return nil, errLineConfig
+	}
 	if !validDedicatedLineBillingMode(in.BillingMode) || !validDedicatedLineSettlementCycle(in.SettlementCycle) {
 		return nil, errLineConfig
 	}
@@ -303,6 +316,9 @@ func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in L
 			return nil, errLineConfig
 		}
 		l.EncryptedKey, l.KeyTail, l.KeyDigest = old.EncryptedKey, old.KeyTail, old.KeyDigest
+		if in.ModelPrices == nil {
+			l.ModelPrices = old.ModelPrices
+		}
 	} else {
 		if len(in.Key) < 8 || len(in.Key) > 1024 || !isASCIIKey(in.Key) {
 			return nil, errLineConfig
@@ -314,6 +330,21 @@ func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in L
 		if err != nil {
 			return nil, err
 		}
+	}
+	return l, nil
+}
+
+func (s *DedicatedLineService) Configure(ctx context.Context, userID int64, in LineInput, save bool) (*LinePreview, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || !validLinePrice(in.Cost) || !validLinePrice(in.Sale) {
+		return nil, errLineConfig
+	}
+	l, err := s.prepareLine(ctx, userID, in)
+	if err != nil {
+		return nil, err
+	}
+	if err = l.validateModelPrices(); err != nil {
+		return nil, err
 	}
 	q, err := s.query(ctx, l)
 	if err != nil {
@@ -432,6 +463,9 @@ func (s *DedicatedLineService) Mine(ctx context.Context, userID int64) ([]LineUs
 }
 
 func (s *DedicatedLineService) refresh(ctx context.Context, l *DedicatedLine) error {
+	if l.BillsFromRecords() {
+		return nil
+	}
 	claimed, err := s.repo.ClaimCheck(ctx, l)
 	if err != nil || !claimed {
 		return err
@@ -506,11 +540,11 @@ func (s *DedicatedLineService) RunpayBills(ctx context.Context, userID int64, pa
 	return s.repo.ListRunpayBills(ctx, userID, page, pageSize)
 }
 
-func (s *DedicatedLineService) SettleRunpayBill(ctx context.Context, userID, billID, adminID int64) error {
-	if userID < 1 || billID < 1 || adminID < 1 {
+func (s *DedicatedLineService) SettleRunpayBill(ctx context.Context, userID, billID, adminID, expectedCount int64) error {
+	if userID < 1 || billID < 1 || adminID < 1 || expectedCount < 0 {
 		return ErrLineChanged
 	}
-	return s.repo.SettleRunpayBill(ctx, userID, billID, adminID)
+	return s.repo.SettleRunpayBill(ctx, userID, billID, adminID, expectedCount)
 }
 
 func (s *DedicatedLineService) Transfer(ctx context.Context, userID, lineID, revision int64, amount decimal.Decimal) error {

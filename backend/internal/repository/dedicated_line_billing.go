@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -38,7 +39,7 @@ func (r *dedicatedLineRepository) RecordRunpayBilling(ctx context.Context, lineI
 	err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,key_digest,key_tail,billing_mode,settlement_cycle,
  billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),
  cost_price,sale_price,COALESCE(used,0)
- FROM dedicated_lines WHERE id=$1 AND revision=$2 AND enabled FOR UPDATE`, lineID, revision).Scan(
+ FROM dedicated_lines WHERE id=$1 AND revision=$2 AND enabled AND settlement_method='quota' FOR UPDATE`, lineID, revision).Scan(
 		&line.ID, &line.UserID, &line.Name, &line.KeyDigest, &line.KeyTail, &line.BillingMode, &line.SettlementCycle,
 		&line.BillingPeriodStart, &line.BillingPeriodUsed, &line.BillingCost, &line.BillingSale, &line.Cost, &line.Sale, &line.Quota.Used)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -96,9 +97,13 @@ func (r *dedicatedLineRepository) RecordRunpayBilling(ctx context.Context, lineI
 
 func scanDedicatedLineBill(row dedicatedLineScanner) (service.DedicatedLineBill, error) {
 	var bill service.DedicatedLineBill
+	var items []byte
 	err := row.Scan(&bill.ID, &bill.LineID, &bill.UserID, &bill.LineName, &bill.KeyTail, &bill.Cycle, &bill.PeriodStart,
 		&bill.PeriodEnd, &bill.UsedUnits, &bill.CostPrice, &bill.SalePrice, &bill.Amount, &bill.Status,
-		&bill.ReviewRequired, &bill.GeneratedAt, &bill.SettledAt, &bill.SettledBy)
+		&bill.ReviewRequired, &bill.GeneratedAt, &bill.SettledAt, &bill.SettledBy, &bill.SettlementMethod, &items, &bill.UsageCount)
+	if err == nil {
+		err = json.Unmarshal(items, &bill.ModelItems)
+	}
 	return bill, err
 }
 
@@ -144,7 +149,7 @@ func (r *dedicatedLineRepository) ListUserRunpayBills(ctx context.Context, userI
 	if err != nil || result.Total == 0 {
 		return result, err
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id,period_start,period_end,amount,status,review_required
+	rows, err := r.db.QueryContext(ctx, `SELECT id,period_start,period_end,amount,status,review_required,settlement_method,model_items
  FROM dedicated_line_bills WHERE user_id=$1 AND line_id=$2 AND key_digest=$3 AND status=$4
  ORDER BY period_end DESC,id DESC LIMIT $5 OFFSET $6`,
 		userID, q.LineID, digest, q.Status, q.PageSize, int64(q.Page-1)*int64(q.PageSize))
@@ -154,7 +159,11 @@ func (r *dedicatedLineRepository) ListUserRunpayBills(ctx context.Context, userI
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var bill service.UserRunpayBill
-		if err = rows.Scan(&bill.ID, &bill.PeriodStart, &bill.PeriodEnd, &bill.Amount, &bill.Status, &bill.ReviewRequired); err != nil {
+		var items []byte
+		if err = rows.Scan(&bill.ID, &bill.PeriodStart, &bill.PeriodEnd, &bill.Amount, &bill.Status, &bill.ReviewRequired, &bill.SettlementMethod, &items); err != nil {
+			return result, err
+		}
+		if err = json.Unmarshal(items, &bill.ModelItems); err != nil {
 			return result, err
 		}
 		result.Items = append(result.Items, bill)
@@ -168,7 +177,7 @@ func (r *dedicatedLineRepository) ListRunpayBills(ctx context.Context, userID in
 		return result, err
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,line_id,user_id,line_name,key_tail,settlement_cycle,period_start,period_end,used_units,
- cost_price,sale_price,amount,status,review_required,generated_at,settled_at,settled_by
+ cost_price,sale_price,amount,status,review_required,generated_at,settled_at,settled_by,settlement_method,model_items,usage_count
  FROM dedicated_line_bills WHERE user_id=$1 ORDER BY period_end DESC,id DESC LIMIT $2 OFFSET $3`,
 		userID, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -185,9 +194,11 @@ func (r *dedicatedLineRepository) ListRunpayBills(ctx context.Context, userID in
 	return result, rows.Err()
 }
 
-func (r *dedicatedLineRepository) SettleRunpayBill(ctx context.Context, userID, billID, adminID int64) error {
+func (r *dedicatedLineRepository) SettleRunpayBill(ctx context.Context, userID, billID, adminID, expectedCount int64) error {
+	// Each appended record increases usage_count. Do not settle a larger bill
+	// than the one the administrator confirmed. Quota bills always use zero.
 	result, err := r.db.ExecContext(ctx, `UPDATE dedicated_line_bills SET status='paid',settled_at=NOW(),settled_by=$3
- WHERE user_id=$1 AND id=$2 AND status='unpaid'`, userID, billID, adminID)
+ WHERE user_id=$1 AND id=$2 AND status='unpaid' AND usage_count=$4`, userID, billID, adminID, expectedCount)
 	if err != nil {
 		return err
 	}
@@ -207,12 +218,12 @@ func (r *dedicatedLineRepository) SettleRunpayBill(ctx context.Context, userID, 
 	if status == "paid" {
 		return nil
 	}
-	return service.ErrLineChanged
+	return service.ErrLineBillChanged
 }
 
 func (r *dedicatedLineRepository) DueRunpayBillNotifications(ctx context.Context) ([]service.DedicatedLineBill, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id,line_id,user_id,line_name,key_tail,settlement_cycle,period_start,period_end,used_units,
- cost_price,sale_price,amount,status,review_required,generated_at,settled_at,settled_by
+ cost_price,sale_price,amount,status,review_required,generated_at,settled_at,settled_by,settlement_method,model_items,usage_count
  FROM dedicated_line_bills WHERE status='unpaid' AND
  ((user_notified_at IS NULL AND (user_notification_claimed_at IS NULL OR user_notification_claimed_at<NOW()-interval '5 minutes')) OR
   (admin_notified_at IS NULL AND (admin_notification_claimed_at IS NULL OR admin_notification_claimed_at<NOW()-interval '5 minutes')))

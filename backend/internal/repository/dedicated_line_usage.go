@@ -35,6 +35,11 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 		}
 		return nil, err
 	}
+	if l.BillsFromRecords() {
+		if err = publishRecordBills(ctx, tx, l, b.ID, data.BillingPeriods); err != nil {
+			return nil, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}

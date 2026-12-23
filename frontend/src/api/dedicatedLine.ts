@@ -1,5 +1,26 @@
 import { apiClient } from './client'
 
+export interface LineModelPrice {
+  model: string
+  cost_price?: string
+  sale_price?: string
+}
+
+export interface LineModelItem {
+  model: string
+  count: number
+  sale_price: string
+  amount: string
+}
+
+export interface LineRecordPeriod {
+  period_start: string
+  period_end: string
+  usage_count: number
+  amount: string
+  model_items: LineModelItem[]
+}
+
 interface LineFields {
   name: string
   endpoint: string
@@ -7,6 +28,8 @@ interface LineFields {
   sale_price: string
   billing_mode: 'quota' | 'runpay'
   settlement_cycle: 'daily' | 'weekly'
+  settlement_method?: 'quota' | 'records'
+  model_prices?: LineModelPrice[]
   revision: number
 }
 
@@ -51,6 +74,9 @@ export interface PendingLineTransfer extends Transfer {
 }
 
 export interface DedicatedLineBill {
+  settlement_method?: 'quota' | 'records'
+  usage_count?: number
+  model_items?: (LineModelItem & { cost_price: string })[]
   id: number
   line_id: number
   line_name: string
@@ -76,7 +102,7 @@ export interface DedicatedLineBillPage {
   page_size: number
 }
 
-export type MyRunpayBill = Pick<DedicatedLineBill, 'id' | 'period_start' | 'period_end' | 'amount' | 'status' | 'review_required'>
+export type MyRunpayBill = Pick<DedicatedLineBill, 'id' | 'period_start' | 'period_end' | 'amount' | 'status' | 'review_required' | 'settlement_method'> & { model_items?: LineModelItem[] }
 export type MyRunpayBillPage = Omit<DedicatedLineBillPage, 'items'> & { items: MyRunpayBill[] }
 export type MyRunpayBillSource = Pick<MyLine, 'id' | 'revision' | 'name' | 'key_tail'> | PreviousRunpayKey
 
@@ -96,6 +122,9 @@ export interface DedicatedLineBillingSummary {
 }
 
 export interface MyLine {
+  model_prices?: Pick<LineModelPrice, 'model' | 'sale_price'>[]
+  settlement_method?: 'quota' | 'records'
+  usage_count?: number
   id: number
   name: string
   key_tail?: string
@@ -141,8 +170,12 @@ export const dedicatedLineAPI = {
   async bills(id: number, page: number, pageSize = 20) {
     return (await apiClient.get<DedicatedLineBillPage>(`${config(id)}/bills`, { params: { page, page_size: pageSize } })).data
   },
-  async settleBill(userId: number, billId: number) {
-    await apiClient.post(`${config(userId)}/bills/${billId}/settle`)
+  async settleBill(userId: number, bill: DedicatedLineBill) {
+    const count = bill.settlement_method === 'records' ? `?usage_count=${bill.usage_count}` : ''
+    await apiClient.post(`${config(userId)}/bills/${bill.id}/settle${count}`)
+  },
+  async models(id: number, { line_id, revision, endpoint, key }: LineDraft) {
+    return (await apiClient.post<string[]>(`${config(id)}/models`, { line_id, revision, endpoint, key })).data
   },
   async test(id: number, draft: LineDraft) {
     return (await apiClient.post<LinePreview>(`${config(id)}/test`, draft)).data
@@ -159,6 +192,14 @@ export const dedicatedLineAPI = {
   async resolve(id: number, action: 'complete' | 'return') {
     await apiClient.post(`${admin}/transfers/${id}`, { action })
   }
+}
+
+const billTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+
+export function formatLineBillTime(timestamp: string, exclusiveEnd = false) {
+  return billTime.format(new Date(timestamp).getTime() - (exclusiveEnd ? 1 : 0))
 }
 
 export function lineMoney(value: string) {

@@ -5,6 +5,7 @@
         <div class="break-all font-medium">{{ user.email }} · ID {{ user.id }}</div>
         <span class="break-all text-gray-500 dark:text-gray-400">{{ config.name }} · Key ••••{{ config.key_tail }}</span>
       </div>
+      <p v-if="byRecords" class="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('dedicatedLine.models.importHint') }}</p>
       <fieldset :disabled="busy" class="grid min-w-0 gap-4 sm:grid-cols-2">
         <label class="flex cursor-pointer flex-wrap items-center gap-3 rounded-xl border border-dashed border-gray-300 px-4 py-4 hover:border-primary-400 focus-within:ring-2 focus-within:ring-primary-500 dark:border-dark-600 sm:col-span-2">
           <Icon name="upload" size="lg" class="text-primary-600 dark:text-primary-400" />
@@ -33,6 +34,17 @@
           <p class="break-all">{{ t('dedicatedLine.usage.token') }} <b>{{ preview.token_name }}</b></p>
           <p class="text-xs">{{ t('dedicatedLine.usage.actual') }} {{ preview.records[preview.count - 1].used_at }} — {{ preview.records[0].used_at }}</p>
         </div>
+        <div v-if="byRecords" class="space-y-2">
+          <h4 class="font-semibold">{{ t('dedicatedLine.models.chargePreview') }}</h4>
+          <p v-if="!preview.billing_periods?.length" class="text-sm text-gray-500">{{ t('dedicatedLine.models.noCharges') }}</p>
+          <div v-for="period in preview.billing_periods" :key="period.period_start" class="rounded-lg border border-gray-200 p-3 dark:border-dark-700">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 font-medium">
+              <span>{{ formatLineBillTime(period.period_start) }} – {{ formatLineBillTime(period.period_end, true) }}</span>
+              <span>{{ t('dedicatedLine.models.calls', { count: period.usage_count }) }} · {{ lineMoney(period.amount) }}</span>
+            </div>
+            <DedicatedLineBillItems :items="period.model_items" />
+          </div>
+        </div>
         <DedicatedLineUsageTable :key="page" :rows="preview.records.slice((page - 1) * pageSize, page * pageSize)"
           :page="page" :page-size="pageSize" :total="preview.count" @page="page = $event" />
       </template>
@@ -46,7 +58,7 @@
         </label>
         <button class="btn btn-secondary" :disabled="busy" @click="close">{{ t('common.cancel') }}</button>
         <button v-if="preview" class="btn btn-primary" :disabled="busy || !confirmed" @click="publish">
-          {{ busy ? t('common.loading') : t('dedicatedLine.usage.publish') }}
+          {{ busy ? t('common.loading') : t(preview.billing_periods?.length ? 'dedicatedLine.models.publish' : 'dedicatedLine.usage.publish') }}
         </button>
         <button v-else class="btn btn-primary" :disabled="busy || !upload" @click="inspect">
           {{ busy ? t('common.loading') : t('dedicatedLine.usage.preview') }}
@@ -61,14 +73,16 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DedicatedLineUsageTable from '@/components/common/DedicatedLineUsageTable.vue'
+import DedicatedLineBillItems from '@/components/common/DedicatedLineBillItems.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { lineUsageAPI, type LineUsagePreview } from '@/api/dedicatedLineUsage'
-import type { LineConfig } from '@/api/dedicatedLine'
+import { formatLineBillTime, lineMoney, type LineConfig } from '@/api/dedicatedLine'
 import type { AdminUser } from '@/types'
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{ user: AdminUser; config: LineConfig }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; published: [] }>()
+const byRecords = computed(() => props.config.billing_mode === 'runpay' && props.config.settlement_method === 'records')
 const app = useAppStore()
 const { t } = useI18n()
 const file = shallowRef<File | null>(null)
@@ -140,6 +154,7 @@ async function publish() {
   try {
     const batch = await lineUsageAPI.publish(props.user.id, upload.value, preview.value.preview_token)
     app.showSuccess(t('dedicatedLine.usage.success', { count: batch.count, email: props.user.email }))
+    if (byRecords.value) emit('published')
     emit('close')
   } catch (e) {
     error.value = (e as Error).message || t('dedicatedLine.failed')

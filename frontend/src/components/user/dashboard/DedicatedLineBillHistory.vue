@@ -31,11 +31,11 @@
               <th scope="col" class="pb-2 text-right font-medium">{{ t('dedicatedLine.bills.amount') }}</th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-for="bill in bills.items" :key="bill.id" class="border-t border-gray-100 dark:border-dark-700">
+          <tbody v-for="bill in bills.items" :key="bill.id">
+            <tr class="border-t border-gray-100 dark:border-dark-700">
               <td class="py-3 pr-2 text-xs leading-6 sm:text-sm">
-                <time :datetime="bill.period_start" class="block">{{ formatTime(bill.period_start) }}</time>
-                <span class="text-gray-500 dark:text-gray-400">– {{ formatTime(bill.period_end, true) }}</span>
+                <time :datetime="bill.period_start" class="block">{{ formatLineBillTime(bill.period_start) }}</time>
+                <span class="text-gray-500 dark:text-gray-400">– {{ formatLineBillTime(bill.period_end, true) }}</span>
               </td>
               <td class="py-3 text-right">
                 <p class="break-all font-semibold text-gray-900 dark:text-white">{{ lineMoney(bill.amount) }}</p>
@@ -43,6 +43,11 @@
                   <span v-if="bill.review_required" class="badge badge-warning">{{ t('dedicatedLine.bills.review') }}</span>
                   <span class="badge" :class="bill.status === 'paid' ? 'badge-success' : 'badge-warning'">{{ t(`dedicatedLine.bills.${bill.status}`) }}</span>
                 </div>
+              </td>
+            </tr>
+            <tr v-if="bill.model_items?.length">
+              <td colspan="2" class="pb-3">
+                <DedicatedLineBillItems class="rounded-lg bg-gray-50 p-3 dark:bg-dark-700" :items="bill.model_items" />
               </td>
             </tr>
           </tbody>
@@ -63,7 +68,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { dedicatedLineAPI, lineMoney, type MyRunpayBill, type MyRunpayBillPage, type MyRunpayBillSource } from '@/api/dedicatedLine'
+import { dedicatedLineAPI, formatLineBillTime, lineMoney, type MyRunpayBill, type MyRunpayBillPage, type MyRunpayBillSource } from '@/api/dedicatedLine'
+import DedicatedLineBillItems from '@/components/common/DedicatedLineBillItems.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -78,14 +84,6 @@ const pages = computed(() => bills.value ? Math.ceil(bills.value.total / bills.v
 const busy = ref(false)
 const failed = ref(false)
 let requestId = 0
-
-const formatter = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-})
-function formatTime(timestamp: string, exclusiveEnd = false) {
-  // Show the last included minute even for partial periods that end between minutes.
-  return formatter.format(new Date(timestamp).getTime() - (exclusiveEnd ? 1 : 0))
-}
 
 async function load(filter: MyRunpayBill['status'], nextPage: number): Promise<void> {
   const id = ++requestId

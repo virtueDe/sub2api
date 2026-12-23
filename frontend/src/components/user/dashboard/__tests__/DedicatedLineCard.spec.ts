@@ -251,6 +251,35 @@ describe('customer runpay bill dialog', () => {
   const result = (items: typeof unpaid[], total = items.length, page = 1) => ({ data: { items, total, page, page_size: 10 } })
   beforeEach(() => { vi.resetAllMocks() })
 
+  it('isolates model prices per line, displays imported totals and keeps costs out of bills', async () => {
+    const model = { model: 'image-A', sale_price: '0.07', cost_price: '0.01234567' }
+    mockDashboardReads([
+      { ...line, id: 11, model_prices: [{ ...model, model: 'image-B' }] },
+      { ...line, billing_mode: 'runpay', settlement_method: 'records', settlement_cycle: 'weekly',
+        usage_count: 3, used_amount: '0.21', model_prices: [model] }
+    ], { has_runpay: true, unpaid_periods: 1, by_line: { 12: { revision: 7, unpaid_periods: 1 } } })
+    const w = mount(DedicatedLineCard, { global })
+    await flushPromises()
+    const [regular, runpay] = w.findAll('section')
+    expect(regular.text()).toContain('image-B')
+    expect(regular.text()).not.toContain('image-A')
+    expect(runpay.text()).toContain('image-A')
+    expect(runpay.text()).toContain('$0.07')
+    expect(runpay.text()).not.toContain('image-B')
+    expect(runpay.text()).not.toContain('dedicatedLine.remaining')
+    expect(runpay.text()).toContain('dedicatedLine.models.weekCalls')
+    expect(runpay.findAll('dd').slice(1).map(n => n.text())).toEqual(['$0.21', '3'])
+    api.get.mockResolvedValueOnce({ data: { items: [{ ...unpaid, amount: '0.21', settlement_method: 'records',
+      model_items: [{ ...model, count: 3, amount: '0.21' }] }], total: 1, page: 1, page_size: 10 } })
+    await runpay.get('button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
+    const dialog = w.getComponent(DedicatedLineBillHistory)
+    expect(dialog.text()).toContain('image-A')
+    expect(dialog.text()).toContain('{"count":3} × $0.07 = $0.21')
+    expect(w.text()).not.toContain(model.cost_price)
+    w.unmount()
+  })
+
   it('opens even at zero unpaid, switches to paid and selects a previous key by its own bill reference', async () => {
     mockDashboardReads([{ ...source, billing_mode: 'runpay', sale_price: '3', settlement_cycle: 'weekly' }], {
       has_runpay: true, unpaid_periods: 1, by_line: { 12: { revision: 7, unpaid_periods: 0 } }, previous_keys: [old]

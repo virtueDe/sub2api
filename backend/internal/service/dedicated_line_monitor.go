@@ -60,7 +60,7 @@ func (s *DedicatedLineService) runTransferNotifications(ctx context.Context) {
 
 func (s *DedicatedLineService) monitor(ctx context.Context, lineID int64) error {
 	l, err := s.repo.Get(ctx, lineID)
-	if err != nil || l == nil || !l.Enabled {
+	if err != nil || l == nil || !l.Enabled || l.BillsFromRecords() {
 		return err
 	}
 	// A failed check cannot create a zero event or cancel an already observed

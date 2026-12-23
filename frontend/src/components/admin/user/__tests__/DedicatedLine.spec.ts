@@ -42,8 +42,11 @@ describe('dedicated line management', () => {
     expect(api.post.mock.calls[0][1]).toHaveProperty('line_id', 9)
     expect(w.text()).toContain('$15.00')
     expect(w.get('.btn-primary').attributes('disabled')).toBeUndefined()
+    expect(w.text()).toContain('usage.importTitle')
     await w.findAll('input')[4].setValue('4')
     expect(w.get('.btn-primary').attributes('disabled')).toBeDefined()
+    expect(w.text()).not.toContain('usage.importTitle')
+    expect(w.text()).toContain('models.saveBeforeImport')
     expect(w.text()).not.toContain('$15.00')
     w.unmount()
   })
@@ -81,9 +84,62 @@ describe('dedicated line management', () => {
     await w.get('.btn-primary').trigger('click')
     await flushPromises()
     expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', {
-      line_id: 0, revision: 0, name: 'B', endpoint: 'https://second.example.test', key: 'second-key-efgh', cost_price: '1', sale_price: '2', billing_mode: 'quota', settlement_cycle: 'daily'
+      line_id: 0, revision: 0, name: 'B', endpoint: 'https://second.example.test', key: 'second-key-efgh', cost_price: '1', sale_price: '2', billing_mode: 'quota', settlement_cycle: 'daily', settlement_method: 'quota', model_prices: []
     })
     expect(w.emitted('close')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('fetches per-key models, keeps manual prices on refresh and saves record billing', async () => {
+    api.post.mockResolvedValueOnce({ data: ['image-A'] }).mockResolvedValueOnce({ data: ['image-A', 'image-B'] })
+      .mockResolvedValueOnce({ data: { key_tail: '4321' } })
+    api.put.mockResolvedValue({ data: null })
+    const w = mount(DedicatedLineModal, { props: { user: { id: 4, email: 'user@example.test' } as AdminUser }, global })
+    const click = (key: string) => w.findAll('button').find(b => b.text().includes(key))!.trigger('click')
+    await flushPromises()
+    await w.get('.btn-primary').trigger('click')
+    const values = ['Line', 'https://example.test/v1', 'test-key-4321', '1', '2']
+    for (const [i, input] of w.findAll('input').entries()) await input.setValue(values[i])
+    await w.get('input[type=password]').trigger('blur')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/admin/dedicated-lines/users/4/models', {
+      line_id: 0, revision: 0, endpoint: values[1], key: values[2]
+    })
+    await w.findAll('select')[0].setValue('runpay')
+    await w.findAll('select')[1].setValue('weekly')
+    await w.findAll('select')[2].setValue('records')
+    await w.get('input[aria-label^="dedicatedLine.cost"]').setValue('0.01')
+    await w.get('input[aria-label^="dedicatedLine.sale"]').setValue('0.07')
+    await click('models.sync')
+    await flushPromises()
+    await click('models.fill')
+    await click('dedicatedLine.test')
+    await flushPromises()
+    await w.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', expect.objectContaining({
+      billing_mode: 'runpay', settlement_cycle: 'weekly', settlement_method: 'records',
+      model_prices: [{ model: 'image-A', cost_price: '0.01', sale_price: '0.07' }, { model: 'image-B', cost_price: '1', sale_price: '2' }]
+    }))
+    w.unmount()
+  })
+
+  it('discards the old model response when replacing a key', async () => {
+    let finish!: (v: unknown) => void
+    api.post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValueOnce({ data: ['new'] })
+    const w = mount(DedicatedLineModal, { props: { user: { id: 4 } as AdminUser }, global })
+    await flushPromises()
+    await w.get('.btn-primary').trigger('click')
+    await w.get('input[type=url]').setValue('https://example.test')
+    const input = w.get('input[type=password]')
+    for (const key of ['first-key', 'second-key']) {
+      await input.setValue(key)
+      await input.trigger('blur')
+    }
+    finish({ data: ['old'] })
+    await flushPromises()
+    const models = w.findAll<HTMLInputElement>('input[aria-label^="dedicatedLine.models.model"]')
+    expect(models.map(el => el.element.value)).toEqual(['new'])
     w.unmount()
   })
 
@@ -133,6 +189,21 @@ describe('dedicated line management', () => {
       await flushPromises()
       expect(api.put).toHaveBeenCalledWith('/admin/dedicated-lines/users/4', expect.objectContaining({ line_id: 10, revision: 3, name: 'Edited B', key: '' }))
     }
+    w.unmount()
+  })
+
+  it('sends the reviewed usage count when settling a records bill', async () => {
+    mockAdminReads([], [{
+      id: 91, status: 'unpaid', settlement_method: 'records', period_start: '2026-12-21T00:00:00+08:00', period_end: '2026-12-22T00:00:00+08:00',
+      amount: '0.21', usage_count: 3, model_items: [{ model: 'image-A', count: 3, sale_price: '0.07', amount: '0.21' }]
+    }])
+    const w = mount(DedicatedLineModal, { props: { user: { id: 4 } as AdminUser }, global })
+    await flushPromises()
+    expect(w.get('details').text()).toContain('image-A')
+    await w.get('button.btn-primary.btn-xs').trigger('click')
+    w.getComponent(ConfirmDialog).vm.$emit('confirm')
+    await flushPromises()
+    expect(api.post).toHaveBeenCalledWith('/admin/dedicated-lines/users/4/bills/91/settle?usage_count=3')
     w.unmount()
   })
 

@@ -1,5 +1,6 @@
 import { apiClient } from './client'
 import type { PaginatedResponse } from '@/types'
+import type { LineRecordPeriod } from './dedicatedLine'
 
 export interface LineUsageRecord {
   used_at: string
@@ -32,6 +33,7 @@ export interface LineUsageBatch extends LineUsagePeriod {
 }
 
 export interface LineUsagePreview extends LineUsagePeriod {
+  billing_periods?: LineRecordPeriod[]
   preview_token: string
   records: LineUsageRecord[]
 }

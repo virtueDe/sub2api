@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
@@ -30,6 +31,7 @@ var (
 )
 
 type LineUsageRepository interface {
+	HasPaidRecordPeriods(context.Context, *DedicatedLine, []time.Time) (bool, error)
 	PublishUsage(context.Context, *DedicatedLine, int64, *LineUsageImport) (*LineUsageBatch, error)
 	UsageBatches(context.Context, int64) ([]LineUsageBatch, error)
 	UsageRecords(context.Context, int64, int64, int, int) ([]LineUsageRecord, int64, error)
@@ -66,8 +68,9 @@ type LineUsageBatch struct {
 
 type LineUsageImport struct {
 	LineUsageBatch
-	Records      []LineUsageRecord `json:"records"`
-	PreviewToken string            `json:"preview_token,omitempty"`
+	BillingPeriods []LineRecordPeriod `json:"billing_periods,omitempty"`
+	Records        []LineUsageRecord  `json:"records"`
+	PreviewToken   string             `json:"preview_token,omitempty"`
 }
 
 type LineUsageUpload struct {
@@ -203,13 +206,37 @@ func (s *DedicatedLineService) prepareLineUsage(ctx context.Context, in LineUsag
 		return nil, nil, "", err
 	}
 	proof := fmt.Sprintf("line-usage-v1:%d:%d:%d:%d:%s:%s:%s:%x", in.AdminID, in.UserID, l.ID, l.Revision, l.KeyDigest, in.Start, in.End, sha256.Sum256(in.File))
+	if l.BillsFromRecords() {
+		data.BillingPeriods, err = l.priceUsage(data.Records)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		snapshot, err := json.Marshal(data.BillingPeriods)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		proof += fmt.Sprintf(":records:%x", sha256.Sum256(snapshot))
+	}
 	return l, data, proof, nil
 }
 
 func (s *DedicatedLineService) PreviewUsage(ctx context.Context, in LineUsageUpload) (*LineUsageImport, error) {
-	_, data, proof, err := s.prepareLineUsage(ctx, in)
+	l, data, proof, err := s.prepareLineUsage(ctx, in)
 	if err != nil {
 		return nil, err
+	}
+	if len(data.BillingPeriods) > 0 {
+		starts := make([]time.Time, len(data.BillingPeriods))
+		for i, period := range data.BillingPeriods {
+			starts[i] = period.Start
+		}
+		paid, err := s.repo.HasPaidRecordPeriods(ctx, l, starts)
+		if err != nil {
+			return nil, err
+		}
+		if paid {
+			return nil, ErrLineBillSettled
+		}
 	}
 	data.PreviewToken, err = s.crypt.Encrypt(fmt.Sprintf("%d|%s", time.Now().Add(30*time.Minute).Unix(), proof))
 	if err != nil {

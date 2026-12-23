@@ -45,6 +45,7 @@ func RegisterAdminRoutes(
 		lines := admin.Group("/dedicated-lines", h.DedicatedLine.RequireAdmin)
 		lines.GET("/users/:id", h.DedicatedLine.Admin)
 		lines.POST("/users/:id/test", h.DedicatedLine.Configure)
+		lines.POST("/users/:id/models", h.DedicatedLine.Models)
 		lines.PUT("/users/:id", h.DedicatedLine.Configure)
 		lines.POST("/users/:id/disable", h.DedicatedLine.Disable)
 		lines.POST("/users/:id/usage/preview", h.DedicatedLine.PreviewUsage)

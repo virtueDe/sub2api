@@ -82,8 +82,8 @@ func TestDedicatedLineRunpayBillingAndSettlement(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, notifications)
 
-	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, bill.ID, admin.ID))
-	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, bill.ID, admin.ID))
+	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, bill.ID, admin.ID, 0))
+	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, bill.ID, admin.ID, 0))
 	groups, err = repo.UnpaidRunpayBillsByKey(ctx, user.ID)
 	require.NoError(t, err)
 	require.Empty(t, groups)
@@ -179,7 +179,7 @@ func TestDedicatedLineRunpayBillingAndSettlement(t *testing.T) {
 	other, err := repo.UnpaidRunpayBillsByKey(ctx, admin.ID)
 	require.NoError(t, err)
 	require.Empty(t, other)
-	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, weeklyBill.ID, admin.ID))
+	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, weeklyBill.ID, admin.ID, 0))
 	groups, err = repo.UnpaidRunpayBillsByKey(ctx, user.ID)
 	require.NoError(t, err)
 	require.Len(t, groups, 2)
@@ -207,7 +207,7 @@ func TestDedicatedLineRunpayBillingAndSettlement(t *testing.T) {
 	require.Equal(t, latest.ID, myBills.Items[0].ID)
 	_, err = repo.ListUserRunpayBills(ctx, admin.ID, q)
 	require.ErrorIs(t, err, service.ErrLineUnavailable)
-	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, latest.ID, admin.ID))
+	require.NoError(t, repo.SettleRunpayBill(ctx, user.ID, latest.ID, admin.ID, 0))
 	q.Status = "paid"
 	myBills, err = repo.ListUserRunpayBills(ctx, user.ID, q)
 	require.NoError(t, err)

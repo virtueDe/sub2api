@@ -30,12 +30,17 @@
         </button>
       </div>
     </div>
+    <DedicatedLineModelPrices v-if="line.model_prices?.length" :prices="line.model_prices" />
     <p v-if="line.failed || reloadFailed" class="mt-4 text-sm text-amber-700 dark:text-amber-300" role="status">
       {{ t(line.checked_at || line.quota ? 'dedicatedLine.stale' : 'dedicatedLine.unavailable') }}
     </p>
     <template v-if="line.billing_mode === 'runpay'">
       <dl class="my-4 grid grid-cols-1 items-end gap-4 text-sm text-gray-500 dark:text-gray-400 sm:grid-cols-3">
-        <div>
+        <div v-if="line.settlement_method === 'records'">
+          <dt>{{ t('dedicatedLine.models.method') }}</dt>
+          <dd class="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{{ t('dedicatedLine.models.byRecords') }}</dd>
+        </div>
+        <div v-else>
           <dt>{{ t('dedicatedLine.unitPrice') }}</dt>
           <dd class="mt-1 break-all text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ lineMoney(line.sale_price) }}</dd>
         </div>
@@ -43,7 +48,11 @@
           <dt>{{ t(line.settlement_cycle === 'weekly' ? 'dedicatedLine.usedThisWeek' : 'dedicatedLine.usedToday') }}</dt>
           <dd class="mt-1 break-all text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ line.used_amount == null ? '—' : lineMoney(line.used_amount) }}</dd>
         </div>
-        <div>
+        <div v-if="line.settlement_method === 'records'">
+          <dt>{{ t(line.settlement_cycle === 'weekly' ? 'dedicatedLine.models.weekCalls' : 'dedicatedLine.models.dayCalls') }}</dt>
+          <dd class="mt-1 break-all text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ line.usage_count?.toLocaleString() ?? '—' }}</dd>
+        </div>
+        <div v-else>
           <dt :title="t('dedicatedLine.generatedCountHint')">{{ t(line.settlement_cycle === 'weekly' ? 'dedicatedLine.generatedThisWeek' : 'dedicatedLine.generatedToday') }}</dt>
           <dd class="mt-1 break-all text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ line.generated_count == null ? '—' : lineUnits(line.generated_count) }}</dd>
         </div>
@@ -130,6 +139,7 @@ import { useI18n } from 'vue-i18n'
 import { dedicatedLineAPI, lineMoney, lineUnits, type DedicatedLineBillingSummary, type MyLine, type MyRunpayBillSource } from '@/api/dedicatedLine'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DedicatedLineBillHistory from './DedicatedLineBillHistory.vue'
+import DedicatedLineModelPrices from '@/components/common/DedicatedLineModelPrices.vue'
 import DedicatedLineUsageHistory from './DedicatedLineUsageHistory.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'

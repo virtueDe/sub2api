@@ -33,6 +33,7 @@ type lineAlertMail struct {
 	Billing, ReviewRequired                     bool
 	Cycle, PeriodStart, PeriodEnd               string
 	BillUnits, CostPrice, SalePrice, BillAmount string
+	ModelItems                                  []LineModelItem
 	Remaining, Threshold                        string
 	DashboardURL, UnsubscribeURL                string
 }
@@ -82,7 +83,7 @@ func runpayBillMail(bill *DedicatedLineBill, customer bool) lineAlertMail {
 		PeriodEnd:   bill.PeriodEnd.Add(-time.Minute).In(dedicatedLineBillingLocation).Format("2006-01-02 15:04"),
 		EventTime:   bill.GeneratedAt.In(dedicatedLineBillingLocation).Format("2006-01-02 15:04"),
 		BillUnits:   formatOpsReportInteger(bill.UsedUnits), CostPrice: lineMailAmount(bill.CostPrice),
-		SalePrice: lineMailAmount(bill.SalePrice), BillAmount: lineMailAmount(bill.Amount),
+		SalePrice: lineMailAmount(bill.SalePrice), BillAmount: lineMailAmount(bill.Amount), ModelItems: bill.ModelItems,
 	}
 }
 

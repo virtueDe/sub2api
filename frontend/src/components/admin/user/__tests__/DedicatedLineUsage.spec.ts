@@ -73,6 +73,34 @@ describe('dedicated line usage publication', () => {
     w.unmount()
   })
 
+  it('shows only new charges grouped by consumption date, then publishes on confirmation', async () => {
+    const billing_periods = [15, 16].map(day => ({
+      period_start: `2026-12-${day}T00:00:00+08:00`, period_end: `2026-12-${day + 1}T00:00:00+08:00`,
+      usage_count: 2, amount: '0.14', model_items: [{ model: 'image-A', count: 2, sale_price: '0.07', cost_price: 'SECRET_COST', amount: '0.14' }]
+    }))
+    api.post.mockResolvedValueOnce({ data: { ...preview, billing_periods } }).mockResolvedValueOnce({ data: batch })
+    const w = mount(DedicatedLineUsageImport, {
+      props: { user, config: { ...config, billing_mode: 'runpay', settlement_method: 'records', settlement_cycle: 'daily' } }, global
+    })
+    const input = w.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['example'], 'usage-logs-20261211-20261217.csv')] })
+    await input.trigger('change')
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('2026/12/15 00:00 – 2026/12/15 23:59')
+    expect(w.text()).toContain('2026/12/16 00:00 – 2026/12/16 23:59')
+    expect(w.text()).toContain('image-A')
+    expect(w.text()).toContain('{"count":2} × $0.07 = $0.14')
+    expect(w.text()).not.toContain('SECRET_COST')
+    expect(button(w, 'models.publish').attributes('disabled')).toBeDefined()
+    await w.get('input[type=checkbox]').setValue(true)
+    await button(w, 'models.publish').trigger('click')
+    await flushPromises()
+    expect(api.post.mock.calls[1][1].get('preview_token')).toBe('receipt')
+    expect(w.emitted('published')).toHaveLength(1)
+    w.unmount()
+  })
+
   it('invalidates a preview after period or file changes and shows validation errors', async () => {
     api.post.mockResolvedValue({ data: preview })
     const w = mount(DedicatedLineUsageImport, { props: { user, config }, global })

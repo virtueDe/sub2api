@@ -23,7 +23,7 @@
           <h1 style="font-size:23px;line-height:1.4;margin:24px 0 16px">{{if .Billing}}{{.Subject}}{{else if .Customer}}{{.Subject}}{{else if .TransferID}}专线余额转移申请 <span style="color:#657687">#{{.TransferID}}</span>{{else}}专线额度已用尽{{end}}</h1>
           {{if .Billing}}
           <div style="background:#edf9f5;color:#075f53;padding:16px 20px;border-radius:10px">
-            <div style="font-size:14px">{{if .ReviewRequired}}本期应结金额（需管理员核对）{{else}}本期应结金额{{end}}</div>
+            <div style="font-size:14px">{{if .ModelItems}}本期已导入的应结金额{{else if .ReviewRequired}}本期应结金额（需管理员核对）{{else}}本期应结金额{{end}}</div>
             <div style="font-size:32px;font-weight:bold;line-height:1.4;word-break:break-all">${{.BillAmount}} <span style="font-size:15px">USD</span></div>
           </div>
           {{else if .TransferID}}
@@ -46,11 +46,17 @@
             {{if not .Customer}}<tr><td style="color:#5a6b7b;padding:8px 0">Key 尾号</td><td align="right" style="font-family:Consolas,monospace">•••• {{.KeyTail}}</td></tr>{{end}}
             <tr><td style="color:#5a6b7b;padding:8px 0">结算方式</td><td align="right">{{.Cycle}}</td></tr>
             <tr><td style="color:#5a6b7b;padding:8px 0">账期</td><td align="right">{{.PeriodStart}} 至 {{.PeriodEnd}}</td></tr>
+            {{if .ModelItems}}
+            {{range .ModelItems}}
+            <tr><td style="color:#5a6b7b;padding:8px 0;word-break:break-all">{{.Model}}</td><td align="right">{{.Count}} 次 × ${{.Sale}} = ${{.Amount}}</td></tr>
+            {{end}}
+            {{else}}
             <tr><td style="color:#5a6b7b;padding:8px 0">使用额度</td><td align="right">{{.BillUnits}}</td></tr>
             {{if .Customer}}
             <tr><td style="color:#5a6b7b;padding:8px 0">对客单价</td><td align="right">{{.SalePrice}}</td></tr>
             {{else}}
             <tr><td style="color:#5a6b7b;padding:8px 0">成本单价 / 对客单价</td><td align="right">{{.CostPrice}} / {{.SalePrice}}</td></tr>
+            {{end}}
             {{end}}
             <tr><td style="color:#5a6b7b;padding:8px 0">账单生成时间</td><td align="right">{{.EventTime}}</td></tr>
             {{else}}
@@ -66,7 +72,7 @@
           </table>
           <div style="border-top:1px solid #e3e9ee;margin-top:12px;padding-top:16px;font-size:14px;line-height:1.8">
             {{if .Billing}}
-            {{if .ReviewRequired}}该账期包含额度查询缺口，金额按当前可确认的总使用量生成，请管理员人工核对后结清。{{else}}该账单已生成，请按账期核对结算金额。{{end}}
+            {{if .ModelItems}}每期仅发送一次出账通知。未结清前，如有补充导入的消费记录，金额会增加。结算前请在跑付账单页核对最新金额。{{else if .ReviewRequired}}该账期包含额度查询缺口，金额按当前可确认的总使用量生成，请管理员人工核对后结清。{{else}}该账单已生成，请按账期核对结算金额。{{end}}
             {{else if .Customer}}
             您可以在仪表盘查看专线余额，或申请将站内全部余额转入专线。转移需要管理员确认，提交后请留意处理进度。
             {{else if .TransferID}}

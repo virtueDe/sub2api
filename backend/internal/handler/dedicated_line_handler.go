@@ -145,19 +145,40 @@ func (h *DedicatedLineHandler) SettleBill(c *gin.Context) {
 		response.BadRequest(c, "Invalid bill ID")
 		return
 	}
+	count, err := strconv.ParseInt(c.DefaultQuery("usage_count", "0"), 10, 64)
+	if err != nil || count < 0 {
+		response.BadRequest(c, "Invalid bill usage count")
+		return
+	}
 	middleware.SetAuditAction(c, "admin.dedicated_line.bill.settle")
-	lineRespond(c, nil, h.lines.SettleRunpayBill(c.Request.Context(), userID, billID, adminID))
+	lineRespond(c, nil, h.lines.SettleRunpayBill(c.Request.Context(), userID, billID, adminID, count))
 }
 
 func (h *DedicatedLineHandler) Configure(c *gin.Context) {
 	var input service.LineInput
 	id := lineID(c)
-	if id == 0 || !lineBody(c, &input) {
+	if id == 0 {
+		return
+	}
+	// A configuration can contain a model price list, unlike the other actions.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "Invalid dedicated line configuration")
 		return
 	}
 	save := c.Request.Method == http.MethodPut
 	preview, err := h.lines.Configure(c.Request.Context(), id, input, save)
 	lineRespond(c, preview, err)
+}
+
+func (h *DedicatedLineHandler) Models(c *gin.Context) {
+	var input service.LineInput
+	id := lineID(c)
+	if id == 0 || !lineBody(c, &input) {
+		return
+	}
+	models, err := h.lines.LineModels(c.Request.Context(), id, input)
+	lineRespond(c, models, err)
 }
 
 func (h *DedicatedLineHandler) Disable(c *gin.Context) {

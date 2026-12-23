@@ -17,23 +17,26 @@ const (
 var dedicatedLineBillingLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 type DedicatedLineBill struct {
-	ID             int64           `json:"id"`
-	LineID         int64           `json:"line_id"`
-	UserID         int64           `json:"user_id,omitempty"`
-	LineName       string          `json:"line_name"`
-	KeyTail        string          `json:"key_tail"`
-	Cycle          string          `json:"settlement_cycle"`
-	PeriodStart    time.Time       `json:"period_start"`
-	PeriodEnd      time.Time       `json:"period_end"`
-	UsedUnits      int64           `json:"used_units"`
-	CostPrice      decimal.Decimal `json:"cost_price"`
-	SalePrice      decimal.Decimal `json:"sale_price"`
-	Amount         decimal.Decimal `json:"amount"`
-	Status         string          `json:"status"`
-	ReviewRequired bool            `json:"review_required"`
-	GeneratedAt    time.Time       `json:"generated_at"`
-	SettledAt      *time.Time      `json:"settled_at,omitempty"`
-	SettledBy      *int64          `json:"settled_by,omitempty"`
+	UsageCount       int64           `json:"usage_count"`
+	SettlementMethod string          `json:"settlement_method"`
+	ModelItems       []LineModelItem `json:"model_items,omitempty"`
+	ID               int64           `json:"id"`
+	LineID           int64           `json:"line_id"`
+	UserID           int64           `json:"user_id,omitempty"`
+	LineName         string          `json:"line_name"`
+	KeyTail          string          `json:"key_tail"`
+	Cycle            string          `json:"settlement_cycle"`
+	PeriodStart      time.Time       `json:"period_start"`
+	PeriodEnd        time.Time       `json:"period_end"`
+	UsedUnits        int64           `json:"used_units"`
+	CostPrice        decimal.Decimal `json:"cost_price"`
+	SalePrice        decimal.Decimal `json:"sale_price"`
+	Amount           decimal.Decimal `json:"amount"`
+	Status           string          `json:"status"`
+	ReviewRequired   bool            `json:"review_required"`
+	GeneratedAt      time.Time       `json:"generated_at"`
+	SettledAt        *time.Time      `json:"settled_at,omitempty"`
+	SettledBy        *int64          `json:"settled_by,omitempty"`
 }
 
 type DedicatedLineBillPage struct {
@@ -45,12 +48,14 @@ type DedicatedLineBillPage struct {
 
 // Customer bill responses deliberately exclude internal prices and operator details.
 type UserRunpayBill struct {
-	ID             int64           `json:"id"`
-	PeriodStart    time.Time       `json:"period_start"`
-	PeriodEnd      time.Time       `json:"period_end"`
-	Amount         decimal.Decimal `json:"amount"`
-	Status         string          `json:"status"`
-	ReviewRequired bool            `json:"review_required"`
+	SettlementMethod string              `json:"settlement_method"`
+	ModelItems       []LineUserModelItem `json:"model_items,omitempty"`
+	ID               int64               `json:"id"`
+	PeriodStart      time.Time           `json:"period_start"`
+	PeriodEnd        time.Time           `json:"period_end"`
+	Amount           decimal.Decimal     `json:"amount"`
+	Status           string              `json:"status"`
+	ReviewRequired   bool                `json:"review_required"`
 }
 
 type UserRunpayBillPage struct {
@@ -132,8 +137,13 @@ func DedicatedLineRunpayAmount(usedUnits int64, cost, sale decimal.Decimal) deci
 
 func (l *DedicatedLine) runpayUserView(now time.Time) *LineUserView {
 	v := &LineUserView{
+		ModelPrices: l.userModelPrices(), SettlementMethod: l.SettlementMethod,
 		ID: l.ID, Name: l.Name, KeyTail: l.KeyTail, SalePrice: l.BillingSale, BillingMode: l.BillingMode,
 		SettlementCycle: l.SettlementCycle, Revision: l.Revision, Failed: l.Failed,
+	}
+	if l.BillsFromRecords() {
+		v.UsedAmount, v.UsageCount, v.CheckedAt = &l.RecordAmount, &l.RecordCount, l.RecordUpdatedAt
+		return v
 	}
 	if l.BillingPeriodStart == nil {
 		return v

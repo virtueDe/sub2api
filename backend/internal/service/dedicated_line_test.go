@@ -119,7 +119,9 @@ func (r *lineTestRepo) RecordRunpayBilling(context.Context, int64, int64, time.T
 func (r *lineTestRepo) ListRunpayBills(_ context.Context, _ int64, page, pageSize int) (DedicatedLineBillPage, error) {
 	return DedicatedLineBillPage{Items: []DedicatedLineBill{}, Page: page, PageSize: pageSize}, nil
 }
-func (r *lineTestRepo) SettleRunpayBill(context.Context, int64, int64, int64) error { return nil }
+func (r *lineTestRepo) SettleRunpayBill(context.Context, int64, int64, int64, int64) error {
+	return nil
+}
 func (r *lineTestRepo) DueRunpayBillNotifications(context.Context) ([]DedicatedLineBill, error) {
 	return nil, nil
 }
