@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -16,23 +17,40 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Keep one connection, give competing work priority, and never wait
+	// indefinitely on a billing/configuration lock.
+	if _, err = tx.ExecContext(ctx, "SET LOCAL lock_timeout = '3s'; SET LOCAL max_parallel_workers_per_gather = 0"); err != nil {
+		return nil, err
+	}
 	b := data.LineUsageBatch
 	b.LineID, b.LineName = l.ID, l.Name
 	err = tx.QueryRowContext(ctx, `INSERT INTO dedicated_line_usage_batches
  (line_id,key_digest,token_name,period_start,period_end,record_count,imported_by)
  SELECT id,key_digest,$5,$6,$7,$8,$9 FROM dedicated_lines
  WHERE id=$1 AND user_id=$2 AND revision=$3 AND key_digest=$4 AND enabled
- FOR UPDATE RETURNING id,imported_at`, l.ID, l.UserID, l.Revision, l.KeyDigest, b.TokenName, b.Start, b.End, len(data.Records), adminID).Scan(&b.ID, &b.ImportedAt)
+ RETURNING id,imported_at`, l.ID, l.UserID, l.Revision, l.KeyDigest, b.TokenName, b.Start, b.End, b.Count, adminID).Scan(&b.ID, &b.ImportedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrLineChanged
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err = copyLineUsage(ctx, tx, b.ID, l.ID, data.Records); err != nil {
+	if err = copyLineUsage(ctx, tx, b.ID, l.ID, data); err != nil {
 		if isUniqueConstraintViolation(err) {
 			return nil, service.ErrLineUsageDuplicate
 		}
+		return nil, err
+	}
+	// The FK holds only KEY SHARE during COPY. Recheck the binding under
+	// a conflicting writer lock just before billing and atomic publication.
+	var current int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM dedicated_lines
+ WHERE id=$1 AND user_id=$2 AND revision=$3 AND key_digest=$4 AND enabled
+ FOR NO KEY UPDATE`, l.ID, l.UserID, l.Revision, l.KeyDigest).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrLineChanged
+	}
+	if err != nil {
 		return nil, err
 	}
 	if l.BillsFromRecords() {
@@ -46,19 +64,51 @@ func (r *dedicatedLineRepository) PublishUsage(ctx context.Context, l *service.D
 	return &b, nil
 }
 
-func copyLineUsage(ctx context.Context, tx *sql.Tx, id, lineID int64, records []service.LineUsageRecord) error {
-	stmt, err := tx.PrepareContext(ctx, pq.CopyIn("dedicated_line_usage_records", "batch_id", "line_id", "request_id", "used_at", "usage_type", "group_name", "model", "stream", "input_tokens", "output_tokens", "cache_read", "cache_write", "duration", "client_ip", "details"))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-	for _, v := range records {
-		if _, err = stmt.ExecContext(ctx, id, lineID, v.RequestID, v.UsedAt, v.Type, v.Group, v.Model, v.Stream, v.InputTokens, v.OutputTokens, v.CacheRead, v.CacheWrite, v.Duration, v.IP, v.Details); err != nil {
+func copyLineUsage(ctx context.Context, tx *sql.Tx, id, lineID int64, data *service.LineUsageImport) error {
+	// Flush FK triggers after each small COPY. Keep a single transaction so
+	// any duplicate (even in the last block) rolls back rows and bills.
+	const block = 4096
+	query := pq.CopyIn("dedicated_line_usage_records", "batch_id", "line_id", "request_id", "used_at", "usage_type", "group_name", "model", "stream", "input_tokens", "output_tokens", "cache_read", "cache_write", "duration", "client_ip", "details")
+	var stmt *sql.Stmt
+	defer func() {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}()
+	var written int
+	var next time.Time
+	return data.ForEachRecord(ctx, func(v service.LineUsageRecord) error {
+		if stmt == nil {
+			// At most 10 blocks per second, with no catch-up burst after slow I/O.
+			if delay := time.Until(next); delay > 0 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(delay):
+				}
+			}
+			next = time.Now().Add(100 * time.Millisecond)
+			var err error
+			stmt, err = tx.PrepareContext(ctx, query)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := stmt.ExecContext(ctx, id, lineID, v.RequestID, v.UsedAt, v.Type, v.Group, v.Model, v.Stream, v.InputTokens, v.OutputTokens, v.CacheRead, v.CacheWrite, v.Duration, v.IP, v.Details); err != nil {
 			return err
 		}
-	}
-	_, err = stmt.ExecContext(ctx)
-	return err
+		written++
+		if written%block == 0 || written == data.Count {
+			if _, err := stmt.ExecContext(ctx); err != nil {
+				return err
+			}
+			if err := stmt.Close(); err != nil {
+				return err
+			}
+			stmt = nil
+		}
+		return nil
+	})
 }
 
 // Always scope both reads to the authenticated owner's currently enabled key.

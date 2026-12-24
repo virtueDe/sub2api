@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -12,7 +13,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type DedicatedLineHandler struct{ lines *service.DedicatedLineService }
+type DedicatedLineHandler struct {
+	lines  *service.DedicatedLineService
+	upload sync.Mutex
+}
 
 func NewDedicatedLineHandler(lines *service.DedicatedLineService) *DedicatedLineHandler {
 	return &DedicatedLineHandler{lines: lines}

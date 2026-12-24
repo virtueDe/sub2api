@@ -196,6 +196,7 @@ func (l *DedicatedLine) userView() *LineUserView {
 }
 
 type DedicatedLineService struct {
+	usage              lineUsageJobs
 	repo               DedicatedLineRepository
 	crypt              SecretEncryptor
 	users              *UserService
@@ -214,7 +215,8 @@ func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncry
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &DedicatedLineService{
-		repo: repo, crypt: crypt, users: users, settings: email.settingRepo, sendEmail: email.SendEmail, balanceNotify: balanceNotify,
+		usage: lineUsageJobs{ctx: ctx},
+		repo:  repo, crypt: crypt, users: users, settings: email.settingRepo, sendEmail: email.SendEmail, balanceNotify: balanceNotify,
 		client: client, cancel: cancel, done: make(chan struct{}),
 		transferNotifyDone: make(chan struct{}), transferNotifyWake: make(chan struct{}, 1),
 	}
@@ -225,6 +227,7 @@ func ProvideDedicatedLineService(repo DedicatedLineRepository, crypt SecretEncry
 
 func (s *DedicatedLineService) Stop() {
 	s.cancel()
+	s.usage.stop()
 	<-s.done
 	<-s.transferNotifyDone
 }

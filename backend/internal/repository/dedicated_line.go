@@ -129,11 +129,13 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
   FROM users WHERE id=$1 AND deleted_at IS NULL`, l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale,
 			q.Granted, q.Used, q.Available, q.Unlimited, l.BillingMode, l.SettlementCycle, l.SettlementMethod, string(prices)))
 	} else {
+		// Serialize configuration writers without blocking a usage batch's
+		// foreign-key read lock. Publication rechecks the revision after COPY.
 		var old service.DedicatedLine
 		err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,endpoint,key_digest,key_tail,cost_price,sale_price,billing_mode,settlement_cycle,settlement_method,
   billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),COALESCE(used,0)
   FROM dedicated_lines WHERE user_id=$1 AND id=$2 AND revision=$3
-  AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR UPDATE`,
+  AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR NO KEY UPDATE`,
 			l.UserID, l.ID, l.Revision).Scan(&old.ID, &old.UserID, &old.Name, &old.Endpoint, &old.KeyDigest, &old.KeyTail,
 			&old.Cost, &old.Sale, &old.BillingMode, &old.SettlementCycle, &old.SettlementMethod, &old.BillingPeriodStart, &old.BillingPeriodUsed,
 			&old.BillingCost, &old.BillingSale, &old.Quota.Used)
@@ -190,7 +192,7 @@ func (r *dedicatedLineRepository) Disable(ctx context.Context, userID, lineID, r
 	err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,key_digest,key_tail,billing_mode,settlement_cycle,settlement_method,billing_period_start,billing_period_used,
  COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0)
  FROM dedicated_lines WHERE user_id=$1 AND id=$2 AND revision=$3 AND enabled
- AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR UPDATE`, userID, lineID, revision).Scan(
+ AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR NO KEY UPDATE`, userID, lineID, revision).Scan(
 		&line.ID, &line.UserID, &line.Name, &line.KeyDigest, &line.KeyTail, &line.BillingMode, &line.SettlementCycle, &line.SettlementMethod, &line.BillingPeriodStart,
 		&line.BillingPeriodUsed, &line.BillingCost, &line.BillingSale)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -330,7 +332,7 @@ func (r *dedicatedLineRepository) ClaimUserAlert(ctx context.Context, l *service
  (line_id,key_digest,recipient_hash,exhausted_at,threshold)
  SELECT id,key_digest,$4,exhausted_at,$5 FROM dedicated_lines
  WHERE id=$1 AND revision=$2 AND checked_at=$3 AND enabled AND NOT query_failed AND NOT unlimited
- FOR UPDATE
+ FOR NO KEY UPDATE
  ON CONFLICT (line_id,recipient_hash) DO UPDATE SET id=EXCLUDED.id,claimed_at=NOW(),notified_at=NULL,
  exhausted_at=EXCLUDED.exhausted_at,threshold=EXCLUDED.threshold
  WHERE (EXCLUDED.exhausted_at IS NOT NULL AND a.exhausted_at IS DISTINCT FROM EXCLUDED.exhausted_at)

@@ -39,7 +39,7 @@ func (r *dedicatedLineRepository) RecordRunpayBilling(ctx context.Context, lineI
 	err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,key_digest,key_tail,billing_mode,settlement_cycle,
  billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),
  cost_price,sale_price,COALESCE(used,0)
- FROM dedicated_lines WHERE id=$1 AND revision=$2 AND enabled AND settlement_method='quota' FOR UPDATE`, lineID, revision).Scan(
+ FROM dedicated_lines WHERE id=$1 AND revision=$2 AND enabled AND settlement_method='quota' FOR NO KEY UPDATE`, lineID, revision).Scan(
 		&line.ID, &line.UserID, &line.Name, &line.KeyDigest, &line.KeyTail, &line.BillingMode, &line.SettlementCycle,
 		&line.BillingPeriodStart, &line.BillingPeriodUsed, &line.BillingCost, &line.BillingSale, &line.Cost, &line.Sale, &line.Quota.Used)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -66,6 +66,16 @@ func TestDedicatedLineDiscoverModelsAndSavePrices(t *testing.T) {
 	require.Equal(t, 4, requests)
 }
 
+func (l *DedicatedLine) priceUsage(rows []LineUsageRecord) ([]LineRecordPeriod, error) {
+	c := newUsageCharges(l)
+	for _, r := range rows {
+		if err := c.add(r); err != nil {
+			return nil, err
+		}
+	}
+	return c.periods()
+}
+
 func TestDedicatedLineRecordPricePeriods(t *testing.T) {
 	cost, sale, other := decimal.RequireFromString("0.00127"), decimal.RequireFromString("0.00300001"), decimal.RequireFromString("0.25")
 	l := &DedicatedLine{Enabled: true, LineSettings: LineSettings{BillingMode: DedicatedLineBillingRunpay, SettlementMethod: LineMethodRecords, SettlementCycle: DedicatedLineSettlementDaily,

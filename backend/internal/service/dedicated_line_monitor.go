@@ -16,6 +16,9 @@ func (s *DedicatedLineService) run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
+		s.usage.mu.Lock()
+		s.usage.expireLocked(time.Now())
+		s.usage.mu.Unlock()
 		ids, err := s.repo.Due(ctx)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("list dedicated lines", "error", err)

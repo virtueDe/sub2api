@@ -6,8 +6,9 @@ import DedicatedLineCard from '@/components/user/dashboard/DedicatedLineCard.vue
 import DedicatedLineUsageHistory from '@/components/user/dashboard/DedicatedLineUsageHistory.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { AdminUser } from '@/types'
+import { lineUsageAPI } from '@/api/dedicatedLineUsage'
 
-const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() }))
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: api }))
 vi.mock('@/utils/format', () => ({ formatDateTime: (s: string) => s }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => api }))
@@ -23,7 +24,8 @@ const row = {
   request_id: 'request-1', ip: '192.0.2.1', fee: 'SECRET_FEE'
 }
 const batch = { id: 5, line_id: 5, line_name: 'A', token_name: 'demo-token', start: '2026-12-11 00:00:00', end: '2026-12-17 23:59:59', count: 21, imported_at: '2026-12-18T00:00:00Z' }
-const preview = { ...batch, preview_token: 'receipt', records: Array.from({ length: 21 }, (_, i) => ({ ...row, request_id: String(i), model: 'model-' + i })) }
+const preview = { ...batch, upload_id: 'upload', preview_token: 'receipt', actual_start: batch.start, actual_end: batch.end, records: Array.from({ length: 21 }, (_, i) => ({ ...row, request_id: String(i), model: 'model-' + i })) }
+const done = { state: 'done', upload_id: 'upload', processed: batch.count, batch }
 const button = (w: ReturnType<typeof mount>, key: string) => w.findAll('button').find(el => el.text().includes(key))!
 
 describe('dedicated line usage publication', () => {
@@ -35,7 +37,7 @@ describe('dedicated line usage publication', () => {
         ? { items: [], total: 0, page: 1, page_size: 20 }
         : [{ ...config, id: 4, name: 'First' }, { ...config, billing_mode, settlement_cycle: 'daily' }]
     }))
-    api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: batch })
+    api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: done })
     const w = mount(DedicatedLineModal, { props: { user }, global })
     await flushPromises()
     await w.findAll('article')[1].findAll('button').find(el => el.text().includes('usage.importTitle'))!.trigger('click')
@@ -67,6 +69,7 @@ describe('dedicated line usage publication', () => {
     await flushPromises()
     expect(api.post).toHaveBeenCalledTimes(2)
     expect(api.post.mock.calls[1][0]).toBe('/admin/dedicated-lines/users/19/usage/import')
+    expect(api.post.mock.calls[1][1].has('file')).toBe(false)
     expect(api.post.mock.calls[1][1].get('preview_token')).toBe('receipt')
     expect(api.showSuccess).toHaveBeenCalledOnce()
     expect(w.findComponent(DedicatedLineUsageImport).exists()).toBe(false)
@@ -78,7 +81,7 @@ describe('dedicated line usage publication', () => {
       period_start: `2026-12-${day}T00:00:00+08:00`, period_end: `2026-12-${day + 1}T00:00:00+08:00`,
       usage_count: 2, amount: '0.14', model_items: [{ model: 'image-A', count: 2, sale_price: '0.07', cost_price: 'SECRET_COST', amount: '0.14' }]
     }))
-    api.post.mockResolvedValueOnce({ data: { ...preview, billing_periods } }).mockResolvedValueOnce({ data: batch })
+    api.post.mockResolvedValueOnce({ data: { ...preview, billing_periods } }).mockResolvedValueOnce({ data: done })
     const w = mount(DedicatedLineUsageImport, {
       props: { user, config: { ...config, billing_mode: 'runpay', settlement_method: 'records', settlement_cycle: 'daily' } }, global
     })
@@ -99,6 +102,73 @@ describe('dedicated line usage publication', () => {
     expect(api.post.mock.calls[1][1].get('preview_token')).toBe('receipt')
     expect(w.emitted('published')).toHaveLength(1)
     w.unmount()
+  })
+
+  it('sends ordered slices once and displays the full range and count separately from sample pages', async () => {
+    const size = 300 * 1024 * 1024 + 11
+    const file = new File(['small fixture'], 'usage-logs-20261211-20261217.csv')
+    Object.defineProperty(file, 'size', { value: size })
+    const slice = vi.spyOn(file, 'slice').mockImplementation(() => new Blob(['chunk']))
+    const sample = { ...preview, count: 1_000_000, actual_start: '2026-12-11 02:03:04' }
+    api.post.mockImplementation(async (_, form: FormData) => ({
+      data: Number(form.get('offset')) === size - 11 ? sample : { upload_id: 'upload' }
+    }))
+    const w = mount(DedicatedLineUsageImport, { props: { user, config }, global })
+    const input = w.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [file] })
+    await input.trigger('change')
+    await button(w, 'usage.preview').trigger('click')
+    await flushPromises()
+    expect(slice).toHaveBeenCalledTimes(76)
+    expect(slice.mock.calls[75]).toEqual([size - 11, size])
+    expect(api.post.mock.calls[1][1].get('upload_id')).toBe('upload')
+    expect(api.post.mock.calls[1][1].get('offset')).toBe(String(4 * 1024 * 1024))
+    expect(api.post.mock.calls[1][1].get('total_bytes')).toBe(String(size))
+    expect(w.text()).toContain(sample.actual_start)
+    expect(w.text()).toContain(sample.count.toLocaleString())
+    expect(w.text()).toContain('usage.sample')
+    expect(w.getComponent(Pagination).props('total')).toBe(21)
+    w.unmount()
+    expect(api.delete).toHaveBeenCalledWith('/admin/dedicated-lines/users/19/usage/preview/upload')
+  })
+
+  it('polls the confirmed job without reposting the CSV or the confirmation', async () => {
+    vi.useFakeTimers()
+    try {
+      api.post.mockResolvedValueOnce({ data: { state: 'queued', upload_id: 'upload', processed: 0 } })
+      api.get.mockResolvedValueOnce({ data: { state: 'writing', upload_id: 'upload', processed: 12 } })
+        .mockResolvedValueOnce({ data: done })
+      const progress = vi.fn()
+      const pending = lineUsageAPI.publish(19, { ...batch, revision: 2, file: new File(['csv'], 'a.csv') }, preview, progress)
+      await vi.advanceTimersByTimeAsync(3500)
+      expect(await pending).toEqual(batch)
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ processed: 12 }))
+      expect(api.post).toHaveBeenCalledTimes(1)
+      expect(api.post.mock.calls[0][1].has('file')).toBe(false)
+      expect(api.get).toHaveBeenCalledWith('/admin/dedicated-lines/users/19/usage/import/upload')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits out a rate limit and checks a lost confirmation without billing twice', async () => {
+    vi.useFakeTimers()
+    try {
+      const data = { ...batch, revision: 2, file: new File(['csv'], 'a.csv') }
+      api.post.mockRejectedValueOnce({ status: 429, retry_after_seconds: 3 })
+        .mockResolvedValueOnce({ data: preview }).mockRejectedValueOnce({ status: 0 })
+      api.get.mockResolvedValueOnce({ data: done })
+      const result = lineUsageAPI.preview(19, data, vi.fn(), new AbortController().signal)
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(api.post).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const receipt = await result
+      expect(await lineUsageAPI.publish(19, data, receipt, vi.fn())).toEqual(batch)
+      expect(api.post).toHaveBeenCalledTimes(3)
+      expect(api.get).toHaveBeenCalledWith('/admin/dedicated-lines/users/19/usage/import/upload')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('invalidates a preview after period or file changes and shows validation errors', async () => {

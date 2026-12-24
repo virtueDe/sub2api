@@ -32,7 +32,7 @@
             <span class="text-xs">{{ t('dedicatedLine.usage.notPublished') }}</span>
           </div>
           <p class="break-all">{{ t('dedicatedLine.usage.token') }} <b>{{ preview.token_name }}</b></p>
-          <p class="text-xs">{{ t('dedicatedLine.usage.actual') }} {{ preview.records[preview.count - 1].used_at }} — {{ preview.records[0].used_at }}</p>
+          <p class="text-xs">{{ t('dedicatedLine.usage.actual') }} {{ preview.actual_start }} — {{ preview.actual_end }}</p>
         </div>
         <div v-if="byRecords" class="space-y-2">
           <h4 class="font-semibold">{{ t('dedicatedLine.models.chargePreview') }}</h4>
@@ -45,18 +45,25 @@
             <DedicatedLineBillItems :items="period.model_items" />
           </div>
         </div>
+        <p v-if="preview.records.length < preview.count" class="text-xs text-gray-500 dark:text-dark-400">
+          {{ t('dedicatedLine.usage.sample', { count: preview.records.length }) }}
+        </p>
         <DedicatedLineUsageTable :key="page" :rows="preview.records.slice((page - 1) * pageSize, page * pageSize)"
-          :page="page" :page-size="pageSize" :total="preview.count" @page="page = $event" />
+          :page="page" :page-size="pageSize" :total="preview.records.length" @page="page = $event" />
       </template>
       <p v-if="error" role="alert" class="break-words text-red-600 dark:text-red-400">{{ error }}</p>
     </div>
     <template #footer>
+      <div v-if="busy" class="mb-3 space-y-1 text-sm text-gray-600 dark:text-gray-300" role="status">
+        <div>{{ progressText }}</div>
+        <progress v-if="percent !== null" class="block h-1.5 w-full accent-primary-600" max="100" :value="percent" />
+      </div>
       <div class="flex flex-wrap items-center justify-end gap-3">
         <label v-if="preview" class="mr-auto flex min-w-0 cursor-pointer items-start gap-2 text-sm text-gray-700 dark:text-gray-200">
           <input v-model="confirmed" type="checkbox" class="mt-1 rounded text-primary-600" :disabled="busy" />
           <span class="break-all">{{ t('dedicatedLine.usage.verify', { token: preview.token_name, email: user.email }) }}</span>
         </label>
-        <button class="btn btn-secondary" :disabled="busy" @click="close">{{ t('common.cancel') }}</button>
+        <button class="btn btn-secondary" @click="close">{{ t(publishing ? 'dedicatedLine.usage.background' : 'common.cancel') }}</button>
         <button v-if="preview" class="btn btn-primary" :disabled="busy || !confirmed" @click="publish">
           {{ busy ? t('common.loading') : t(preview.billing_periods?.length ? 'dedicatedLine.models.publish' : 'dedicatedLine.usage.publish') }}
         </button>
@@ -69,7 +76,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DedicatedLineUsageTable from '@/components/common/DedicatedLineUsageTable.vue'
@@ -93,6 +100,11 @@ const confirmed = ref(false)
 const page = ref(1)
 const pageSize = 20
 const busy = ref(false)
+const publishing = ref(false)
+const percent = ref<number | null>(null)
+const progressText = ref('')
+let uploadController: AbortController | undefined
+let previewOwner = props.user.id
 const error = ref('')
 
 const wallTime = (s: string) => s.replace('T', ' ') + (s.length === 16 ? ':00' : '')
@@ -103,12 +115,16 @@ const upload = computed(() => {
   return { file: file.value, line_id: props.config.id, start: normalizedStart.value, end: normalizedEnd.value, revision: props.config.revision }
 })
 
-watch([start, end, file, () => props.config.id, () => props.config.revision, () => props.user.id], () => {
+function clearPreview() {
+  uploadController?.abort()
+  if (preview.value && !publishing.value) void lineUsageAPI.discard(previewOwner, preview.value.upload_id)
   preview.value = null
   confirmed.value = false
   page.value = 1
   error.value = ''
-}, { flush: 'sync' })
+}
+watch([start, end, file, () => props.config.id, () => props.config.revision, () => props.user.id], clearPreview, { flush: 'sync' })
+onBeforeUnmount(clearPreview)
 
 function pick(event: Event) {
   const input = event.target as HTMLInputElement
@@ -116,7 +132,7 @@ function pick(event: Event) {
   input.value = ''
   if (!selected) return
   file.value = null
-  if (!/\.csv$/i.test(selected.name) || !selected.size || selected.size > 16 * 1024 * 1024) {
+  if (!/\.csv$/i.test(selected.name) || !selected.size) {
     error.value = t('dedicatedLine.usage.invalidFile')
     return
   }
@@ -129,7 +145,7 @@ function pick(event: Event) {
 }
 
 function close() {
-  if (!busy.value) emit('close')
+  emit('close')
 }
 
 async function inspect() {
@@ -137,31 +153,59 @@ async function inspect() {
   if (!data || busy.value) return
   busy.value = true
   error.value = ''
+  const owner = props.user.id
+  const controller = new AbortController()
+  uploadController = controller
+  const update = (value: number) => {
+    percent.value = value
+    progressText.value = t('dedicatedLine.usage.uploading', { percent: value })
+  }
+  update(0)
   try {
-    const result = await lineUsageAPI.preview(props.user.id, data)
-    if (data === upload.value) preview.value = result
+    const result = await lineUsageAPI.preview(owner, data, update, controller.signal)
+    if (data === upload.value && !controller.signal.aborted) {
+      previewOwner = owner
+      preview.value = result
+    } else {
+      void lineUsageAPI.discard(owner, result.upload_id)
+    }
   } catch (e) {
-    error.value = (e as Error).message || t('dedicatedLine.failed')
+    if (!controller.signal.aborted) error.value = (e as Error).message || t('dedicatedLine.failed')
   } finally {
+    uploadController = undefined
     busy.value = false
   }
 }
 
 async function publish() {
   if (!confirmed.value || !preview.value || !upload.value || busy.value) return
+  const total = preview.value.count
+  const email = props.user.email
+  publishing.value = true
+  percent.value = null
+  progressText.value = t('dedicatedLine.usage.queued')
   busy.value = true
   error.value = ''
   try {
-    const batch = await lineUsageAPI.publish(props.user.id, upload.value, preview.value.preview_token)
-    app.showSuccess(t('dedicatedLine.usage.success', { count: batch.count, email: props.user.email }))
+    const batch = await lineUsageAPI.publish(props.user.id, upload.value, preview.value, job => {
+      if (job.state !== 'writing') return
+      percent.value = Math.min(99, Math.floor(job.processed * 100 / total))
+      progressText.value = t('dedicatedLine.usage.writing', {
+        count: job.processed.toLocaleString(), total: total.toLocaleString()
+      })
+    })
+    app.showSuccess(t('dedicatedLine.usage.success', { count: batch.count, email }))
+    preview.value = null
     if (byRecords.value) emit('published')
     emit('close')
   } catch (e) {
     error.value = (e as Error).message || t('dedicatedLine.failed')
+    if (!preview.value) app.showError(error.value)
     preview.value = null
     confirmed.value = false
     page.value = 1
   } finally {
+    publishing.value = false
     busy.value = false
   }
 }

@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -48,44 +47,60 @@ func lineRecordStart(at time.Time, cycle string) time.Time {
 
 // Every consumption request counts once, irrespective of its token counts or
 // free-text details. The source fee column is never used for billing.
-func (l *DedicatedLine) priceUsage(rows []LineUsageRecord) ([]LineRecordPeriod, error) {
-	prices := make(map[string]LineModelPrice, len(l.ModelPrices))
+type usageCharges struct {
+	cycle   string
+	prices  map[string]LineModelPrice
+	counts  map[time.Time]map[string]int64
+	missing map[string]bool
+}
+
+func newUsageCharges(l *DedicatedLine) *usageCharges {
+	c := &usageCharges{cycle: l.SettlementCycle, prices: make(map[string]LineModelPrice, len(l.ModelPrices)), counts: map[time.Time]map[string]int64{}, missing: map[string]bool{}}
 	for _, p := range l.ModelPrices {
 		if p.Cost != nil && p.Sale != nil && validLinePrice(*p.Sale) && validLinePrice(*p.Cost) {
-			prices[p.Model] = p
+			c.prices[p.Model] = p
 		}
 	}
-	missing := map[string]bool{}
-	counts := map[time.Time]map[string]int64{}
-	for _, r := range rows {
-		if r.Type != "消耗" && r.Type != "消费" {
-			continue
-		}
-		if _, ok := prices[r.Model]; !ok {
-			missing[r.Model] = true
-			continue
-		}
-		at, err := time.ParseInLocation(time.DateTime, r.UsedAt, dedicatedLineBillingLocation)
-		if err != nil {
-			return nil, invalidUsage("使用记录时间无效")
-		}
-		start := lineRecordStart(at, l.SettlementCycle)
-		if counts[start] == nil {
-			counts[start] = map[string]int64{}
-		}
-		counts[start][r.Model]++
+	return c
+}
+
+func (c *usageCharges) add(r LineUsageRecord) error {
+	if r.Type != "消耗" && r.Type != "消费" {
+		return nil
 	}
+	price, ok := c.prices[r.Model]
+	if !ok {
+		// Keep only a bounded diagnostic, never a map of every unknown CSV value.
+		if len(c.missing) < 10 {
+			c.missing[strings.Clone(r.Model)] = true
+		}
+		return nil
+	}
+	at, err := time.ParseInLocation(time.DateTime, r.UsedAt, dedicatedLineBillingLocation)
+	if err != nil {
+		return invalidUsage("使用记录时间无效")
+	}
+	start := lineRecordStart(at, c.cycle)
+	if c.counts[start] == nil {
+		c.counts[start] = map[string]int64{}
+	}
+	c.counts[start][price.Model]++
+	return nil
+}
+
+func (c *usageCharges) periods() ([]LineRecordPeriod, error) {
+	missing, counts, prices := c.missing, c.counts, c.prices
 	if len(missing) > 0 {
 		names := make([]string, 0, len(missing))
 		for id := range missing {
 			names = append(names, id)
 		}
 		slices.Sort(names)
-		return nil, invalidUsage(fmt.Sprintf("有 %d 个模型未定价，请先补齐成本和对客单价再导入：%s", len(names), strings.Join(names[:min(len(names), 10)], "、")))
+		return nil, invalidUsage("以下模型未定价，请先补齐成本和对客单价再导入（最多显示 10 个）：" + strings.Join(names, "、"))
 	}
 	periods := make([]LineRecordPeriod, 0, len(counts))
 	for start, models := range counts {
-		end, ok := NextDedicatedLineBillingBoundary(start, l.SettlementCycle)
+		end, ok := NextDedicatedLineBillingBoundary(start, c.cycle)
 		if !ok {
 			return nil, errLineConfig
 		}

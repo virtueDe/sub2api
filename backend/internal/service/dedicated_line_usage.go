@@ -2,16 +2,16 @@ package service
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
-	"crypto/sha256"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	LineUsageMaxBytes = 16 << 20
-	lineUsageMaxRows  = 50000
+	LineUsageChunkBytes = 4 << 20
+	lineUsageSample     = 200
+	maxUsageRecordBytes = 1 << 20 // bound malformed, unterminated quoted records across chunks
 )
 
 var (
@@ -67,6 +68,11 @@ type LineUsageBatch struct {
 }
 
 type LineUsageImport struct {
+	UploadID    string `json:"upload_id"`
+	ActualStart string `json:"actual_start,omitempty"`
+	ActualEnd   string `json:"actual_end,omitempty"`
+	spool       *usageSpool
+	progress    atomic.Int64
 	LineUsageBatch
 	BillingPeriods []LineRecordPeriod `json:"billing_periods,omitempty"`
 	Records        []LineUsageRecord  `json:"records"`
@@ -76,6 +82,8 @@ type LineUsageImport struct {
 type LineUsageUpload struct {
 	AdminID, UserID, LineID, Revision int64
 	Start, End, PreviewToken          string
+	UploadID                          string
+	Offset, TotalBytes                int64
 	File                              []byte
 }
 
@@ -83,36 +91,113 @@ func invalidUsage(message string) error {
 	return apperrors.BadRequest("LINE_USAGE_INVALID", message)
 }
 
-func parseLineUsage(in LineUsageUpload) (*LineUsageImport, error) {
-	if len(in.File) == 0 || len(in.File) > LineUsageMaxBytes || !utf8.Valid(in.File) || bytes.IndexByte(in.File, 0) >= 0 {
-		return nil, invalidUsage("请选择有效的 UTF-8 CSV 文件，大小不超过 16 MB")
-	}
+type usageCSV struct {
+	start, end time.Time
+	columns    map[string]int
+	pending    []byte
+	charges    *usageCharges
+	data       *LineUsageImport
+}
+
+func newUsageCSV(in LineUsageUpload, l *DedicatedLine) (*usageCSV, error) {
 	start, err1 := time.Parse(time.DateTime, in.Start)
 	end, err2 := time.Parse(time.DateTime, in.End)
 	if err1 != nil || err2 != nil || end.Before(start) || start.Year() < 1 || len(in.Start) != 19 || len(in.End) != 19 {
 		return nil, invalidUsage("请检查记录的起止时间")
 	}
-	reader := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(in.File, []byte("\xef\xbb\xbf"))))
+
+	spool, err := newUsageSpool()
+	if err != nil {
+		return nil, err
+	}
+	p := &usageCSV{start: start, end: end, data: &LineUsageImport{LineUsageBatch: LineUsageBatch{Start: in.Start, End: in.End}, spool: spool}}
+	if l.BillsFromRecords() {
+		p.charges = newUsageCharges(l)
+	}
+	return p, nil
+}
+
+func (p *usageCSV) readHeader(reader *csv.Reader) error {
 	header, err := reader.Read()
 	if err != nil || len(header) > 64 {
-		return nil, invalidUsage("无法读取 CSV 表头，请使用专线导出的原始文件")
+		return invalidUsage("无法读取 CSV 表头，请使用专线导出的原始文件")
 	}
 	columns := make(map[string]int, len(header))
 	for i, name := range header {
 		name = strings.TrimSpace(name)
 		if _, exists := columns[name]; exists {
-			return nil, invalidUsage("CSV 存在重复列名")
+			return invalidUsage("CSV 存在重复列名")
 		}
-		columns[name] = i
+		columns[strings.Clone(name)] = i
 	}
 	for _, name := range []string{"时间", "类型", "令牌", "分组", "模型", "流", "输入 Token", "输出 Token", "缓存读取", "缓存写入", "耗时", "IP", "请求 ID", "详情"} {
 		if _, ok := columns[name]; !ok {
-			return nil, invalidUsage("CSV 缺少列「" + name + "」")
+			return invalidUsage("CSV 缺少列「" + name + "」")
 		}
 	}
-	result := &LineUsageImport{LineUsageBatch: LineUsageBatch{Start: in.Start, End: in.End}}
-	seen := make(map[string]struct{})
-	for n := 2; ; n++ {
+
+	p.columns = columns
+	return nil
+}
+
+// Find complete CSV records, not physical lines. A doubled quote toggles
+// twice. The standard CSV reader validates syntax and column counts below.
+func (p *usageCSV) feed(ctx context.Context, chunk []byte, last bool) error {
+	raw := chunk
+	if len(p.pending) > 0 {
+		raw = append(p.pending, chunk...)
+	}
+	var quoted bool
+	end, fields := 0, 1
+	for i, c := range raw {
+		if i-end >= maxUsageRecordBytes {
+			return invalidUsage("CSV 单条记录过长，请检查引号和字段")
+		}
+		switch c {
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				fields++
+				if fields > 64 {
+					return invalidUsage("CSV 列数超过 64 列")
+				}
+			}
+		case '\n':
+			if !quoted {
+				end = i + 1
+				fields = 1
+			}
+		}
+	}
+	if last {
+		end = len(raw)
+	}
+	p.pending = bytes.Clone(raw[end:])
+	if end == 0 {
+		return nil
+	}
+	raw = raw[:end]
+	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+		return invalidUsage("请选择有效的 UTF-8 CSV 文件")
+	}
+	if p.columns == nil {
+		raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	}
+	reader := csv.NewReader(bytes.NewReader(raw))
+	reader.ReuseRecord = true
+	if p.columns == nil {
+		if err := p.readHeader(reader); err != nil {
+			return err
+		}
+	}
+	columns, result := p.columns, p.data
+	reader.FieldsPerRecord = len(columns)
+	start, endTime := p.start, p.end
+	for n := result.Count + 2; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		values, err := reader.Read()
 		if err == io.EOF {
 			break
@@ -121,41 +206,36 @@ func parseLineUsage(in LineUsageUpload) (*LineUsageImport, error) {
 			return invalidUsage(fmt.Sprintf("CSV 第 %d 条（含表头）%s", n, reason))
 		}
 		if err != nil {
-			return nil, bad("格式不正确，请检查引号和列数")
+			return bad("格式不正确，请检查引号和列数")
 		}
-		if len(result.Records) >= lineUsageMaxRows {
-			return nil, invalidUsage("单次最多导入 50,000 条，请分时段导出")
-		}
+
 		cell := func(name string) string { return strings.TrimSpace(values[columns[name]]) }
 		token := cell("令牌")
-		if token == "" || len(token) > 255 || strings.HasPrefix(strings.ToLower(token), "sk-") {
-			return nil, bad("令牌名称无效，请勿上传完整 Key")
+		if token == "" || len(token) > 255 || (len(token) >= 3 && strings.EqualFold(token[:3], "sk-")) {
+			return bad("令牌名称无效，请勿上传完整 Key")
 		}
 		if result.TokenName == "" {
-			result.TokenName = token
+			result.TokenName = strings.Clone(token)
 		}
 		if result.TokenName != token {
-			return nil, bad("含有其他令牌，请按单个令牌分别导出")
+			return bad("含有其他令牌，请按单个令牌分别导出")
 		}
 		item := LineUsageRecord{UsedAt: cell("时间"), Type: cell("类型"), Group: cell("分组"), Model: cell("模型"), Duration: cell("耗时"), IP: cell("IP"), RequestID: cell("请求 ID"), Details: cell("详情")}
 		at, err := time.Parse(time.DateTime, item.UsedAt)
-		if err != nil || len(item.UsedAt) != 19 || at.Before(start) || at.After(end) {
-			return nil, bad("时间无效或不在所选时间段内")
+		if err != nil || len(item.UsedAt) != 19 || at.Before(start) || at.After(endTime) {
+			return bad("时间无效或不在所选时间段内")
 		}
 		if item.RequestID == "" || len(item.RequestID) > 160 || item.Model == "" || len(item.Model) > 255 || len(item.Group) > 255 ||
 			len(item.Type) > 64 || len(item.Duration) > 64 || len(item.IP) > 64 || len(item.Details) > 4096 {
-			return nil, bad("缺少模型、请求 ID 或字段过长")
+			return bad("缺少模型、请求 ID 或字段过长")
 		}
-		if _, ok := seen[item.RequestID]; ok {
-			return nil, bad("请求 ID 重复")
-		}
-		seen[item.RequestID] = struct{}{}
+
 		switch strings.ToLower(cell("流")) {
 		case "是", "true", "1":
 			item.Stream = true
 		case "否", "false", "0":
 		default:
-			return nil, bad("流式标记无效")
+			return bad("流式标记无效")
 		}
 		for _, field := range []struct {
 			name  string
@@ -165,7 +245,7 @@ func parseLineUsage(in LineUsageUpload) (*LineUsageImport, error) {
 		} {
 			v, err := strconv.ParseUint(cell(field.name), 10, 53)
 			if err != nil {
-				return nil, bad("「" + field.name + "」必须为非负整数")
+				return bad("「" + field.name + "」必须为非负整数")
 			}
 			*field.value = int64(v)
 		}
@@ -173,99 +253,80 @@ func parseLineUsage(in LineUsageUpload) (*LineUsageImport, error) {
 		if lineUsagePrivate.MatchString(item.Details) {
 			item.Details = ""
 		}
-		result.Records = append(result.Records, item)
-	}
-	result.Count = len(result.Records)
-	if result.Count == 0 {
-		return nil, invalidUsage("CSV 没有可导入的使用记录")
-	}
-	slices.SortFunc(result.Records, func(a, b LineUsageRecord) int {
-		if a.UsedAt != b.UsedAt {
-			return strings.Compare(b.UsedAt, a.UsedAt)
+
+		if p.charges != nil {
+			if err := p.charges.add(item); err != nil {
+				return err
+			}
 		}
-		return strings.Compare(b.RequestID, a.RequestID)
-	})
-	return result, nil
+		if err := result.spool.add(item); err != nil {
+			return err
+		}
+		result.Count++
+		if result.ActualStart == "" || item.UsedAt < result.ActualStart {
+			result.ActualStart = strings.Clone(item.UsedAt)
+		}
+		if item.UsedAt > result.ActualEnd {
+			result.ActualEnd = strings.Clone(item.UsedAt)
+		}
+		result.sample(item)
+	}
+	return nil
 }
 
-// A short-lived sealed receipt binds confirmation to the exact file, account,
-// operator and binding shown in the preview. No drafts or raw files are saved.
-func (s *DedicatedLineService) prepareLineUsage(ctx context.Context, in LineUsageUpload) (*DedicatedLine, *LineUsageImport, string, error) {
-	l, err := s.repo.Get(ctx, in.LineID)
-	if err != nil {
-		return nil, nil, "", err
+func (p *usageCSV) finish(ctx context.Context) error {
+	if p.data.Count == 0 {
+		return invalidUsage("CSV 没有可导入的使用记录")
 	}
-	if l == nil || l.UserID != in.UserID || !l.Enabled {
-		return nil, nil, "", ErrLineUnavailable
+	if err := p.data.spool.finish(ctx); err != nil {
+		return err
 	}
-	if l.Revision != in.Revision || in.AdminID <= 0 {
-		return nil, nil, "", ErrLineChanged
-	}
-	data, err := parseLineUsage(in)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	proof := fmt.Sprintf("line-usage-v1:%d:%d:%d:%d:%s:%s:%s:%x", in.AdminID, in.UserID, l.ID, l.Revision, l.KeyDigest, in.Start, in.End, sha256.Sum256(in.File))
-	if l.BillsFromRecords() {
-		data.BillingPeriods, err = l.priceUsage(data.Records)
+	if p.charges != nil {
+		periods, err := p.charges.periods()
 		if err != nil {
-			return nil, nil, "", err
+			return err
 		}
-		snapshot, err := json.Marshal(data.BillingPeriods)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		proof += fmt.Sprintf(":records:%x", sha256.Sum256(snapshot))
+		p.data.BillingPeriods = periods
 	}
-	return l, data, proof, nil
+	slices.SortFunc(p.data.Records, func(a, b LineUsageRecord) int { return compareUsage(b, a) })
+	return nil
 }
 
-func (s *DedicatedLineService) PreviewUsage(ctx context.Context, in LineUsageUpload) (*LineUsageImport, error) {
-	l, data, proof, err := s.prepareLineUsage(ctx, in)
-	if err != nil {
-		return nil, err
+func compareUsage(a, b LineUsageRecord) int {
+	if a.UsedAt != b.UsedAt {
+		return strings.Compare(a.UsedAt, b.UsedAt)
 	}
-	if len(data.BillingPeriods) > 0 {
-		starts := make([]time.Time, len(data.BillingPeriods))
-		for i, period := range data.BillingPeriods {
-			starts[i] = period.Start
-		}
-		paid, err := s.repo.HasPaidRecordPeriods(ctx, l, starts)
-		if err != nil {
-			return nil, err
-		}
-		if paid {
-			return nil, ErrLineBillSettled
-		}
-	}
-	data.PreviewToken, err = s.crypt.Encrypt(fmt.Sprintf("%d|%s", time.Now().Add(30*time.Minute).Unix(), proof))
-	if err != nil {
-		return nil, err
-	}
-	return data, nil
+	return strings.Compare(a.RequestID, b.RequestID)
 }
 
-func (s *DedicatedLineService) ImportUsage(ctx context.Context, in LineUsageUpload) (*LineUsageBatch, error) {
-	if in.PreviewToken == "" || len(in.PreviewToken) > 1024 {
-		return nil, errUsagePreview
+// Keep only the newest records without sorting the entire upload.
+type usageSample []LineUsageRecord
+
+func (h usageSample) Len() int           { return len(h) }
+func (h usageSample) Less(i, j int) bool { return compareUsage(h[i], h[j]) < 0 }
+func (h usageSample) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *usageSample) Push(x any)        { *h = append(*h, x.(LineUsageRecord)) }
+func (h *usageSample) Pop() any {
+	old := *h
+	last := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return last
+}
+
+func (data *LineUsageImport) sample(r LineUsageRecord) {
+	h := (*usageSample)(&data.Records)
+	if len(*h) == lineUsageSample && compareUsage(r, (*h)[0]) <= 0 {
+		return
 	}
-	plain, err := s.crypt.Decrypt(in.PreviewToken)
-	if err != nil {
-		return nil, errUsagePreview
+	// csv.Reader backs all fields with one string, including discarded columns.
+	r.UsedAt, r.Type, r.Group, r.Model = strings.Clone(r.UsedAt), strings.Clone(r.Type), strings.Clone(r.Group), strings.Clone(r.Model)
+	r.Duration, r.IP, r.RequestID, r.Details = strings.Clone(r.Duration), strings.Clone(r.IP), strings.Clone(r.RequestID), strings.Clone(r.Details)
+	if len(*h) < lineUsageSample {
+		heap.Push(h, r)
+		return
 	}
-	exp, expected, ok := strings.Cut(plain, "|")
-	deadline, err := strconv.ParseInt(exp, 10, 64)
-	if !ok || err != nil || deadline <= time.Now().Unix() {
-		return nil, errUsagePreview
-	}
-	l, data, proof, err := s.prepareLineUsage(ctx, in)
-	if err != nil {
-		return nil, err
-	}
-	if proof != expected {
-		return nil, errUsagePreview
-	}
-	return s.repo.PublishUsage(ctx, l, in.AdminID, data)
+	(*h)[0] = r
+	heap.Fix(h, 0)
 }
 
 func (s *DedicatedLineService) UsageBatches(ctx context.Context, userID int64) ([]LineUsageBatch, error) {
