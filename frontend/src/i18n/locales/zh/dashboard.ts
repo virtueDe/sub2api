@@ -756,6 +756,10 @@ export default {
       perUnitRequest: '/ 次',
       perUnitImage: '/ 张',
       perUnitSecond: '/ 秒',
+      generatedVideo: '生成视频',
+      referenceVideo: '参考视频',
+      referenceVideoHint: '按生成视频的分辨率选档，按参考视频总时长另计。',
+      defaultPrice: '默认',
       perRequest: '按次计费',
       perImage: '按图片计费',
       perVideo: '视频（按秒）'

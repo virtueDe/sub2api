@@ -156,6 +156,39 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.False(t, hasRate, "无专属倍率时 user_rate_multiplier 应 omitempty")
 }
 
+func TestModelPlazaReferenceVideoPrices(t *testing.T) {
+	card := &service.ChannelModelPricing{
+		BillingMode: service.BillingModeVideo, PerRequestPrice: testPtr(0.55),
+		ReferenceVideoPricePerSecond:  testPtr(0.19),
+		ReferenceVideoPricesPerSecond: map[string]*float64{"480p": testPtr(0), "720p": testPtr(0.31)},
+	}
+	group := &service.PlazaGroup{Models: []service.PlazaModel{
+		{Name: "happywan", Pricing: card},
+		{Name: "free", Pricing: &service.ChannelModelPricing{ReferenceVideoPricePerSecond: testPtr(0)}},
+		{Name: "plain", Pricing: &service.ChannelModelPricing{}},
+		{Name: "unknown"},
+	}}
+	raw, err := json.Marshal(toModelPlazaGroupDTO(group, nil))
+	require.NoError(t, err)
+	var got struct {
+		Models []struct{ Pricing map[string]any }
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.Len(t, got.Models, 4)
+	pricing := got.Models[0].Pricing
+	require.Equal(t, 0.55, pricing["per_request_price"])
+	require.Equal(t, 0.19, pricing["reference_video_price_per_second"])
+	require.Equal(t, map[string]any{"480p": 0.0, "720p": 0.31}, pricing["reference_video_prices_per_second"])
+	require.Equal(t, 0.0, got.Models[1].Pricing["reference_video_price_per_second"])
+	require.NotContains(t, got.Models[2].Pricing, "reference_video_price_per_second")
+	require.NotContains(t, got.Models[2].Pricing, "reference_video_prices_per_second")
+	require.Nil(t, got.Models[3].Pricing)
+
+	other, err := json.Marshal(toUserPricing(card))
+	require.NoError(t, err)
+	require.NotContains(t, string(other), "reference_video")
+}
+
 func TestToModelPlazaOfficialPricing_NilPassthrough(t *testing.T) {
 	require.Nil(t, toModelPlazaOfficialPricing(nil))
 }

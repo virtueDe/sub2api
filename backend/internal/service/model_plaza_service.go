@@ -329,6 +329,8 @@ func plazaPricingFromSchedule(raw *ChannelModelPricing, sched *ContextPricingSch
 	if raw != nil {
 		out.ImageInputPrice = raw.ImageInputPrice
 		out.ImageOutputPrice = raw.ImageOutputPrice
+		out.ReferenceVideoPricePerSecond = raw.ReferenceVideoPricePerSecond
+		out.ReferenceVideoPricesPerSecond = raw.ReferenceVideoPricesPerSecond
 		out.PerRequestPrice = raw.PerRequestPrice
 		out.ReasoningEffortMultipliers = reasoningEffortMultipliersFromPricing(raw)
 	}

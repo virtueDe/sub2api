@@ -47,11 +47,17 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+interface PlazaModelPricing extends UserSupportedModelPricing {
+  /** 参考视频按输入总秒数计费，按生成视频的分辨率选档。 */
+  reference_video_price_per_second?: number | null
+  reference_video_prices_per_second?: Record<string, number>
+}
+
 export interface PlazaModel {
   name: string
   platform: string
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
-  pricing: UserSupportedModelPricing | null
+  pricing: PlazaModelPricing | null
   official_pricing: PlazaOfficialPricing | null
   /** 仅多档模型返回。 */
   long_context_basis?: PlazaLongContextBasis

@@ -61,7 +61,7 @@
       </thead>
       <tbody>
         <tr
-          v-for="{ model: m, period, key } in rows"
+          v-for="{ model: m, period, key, referencePrices } in rows"
           :key="key"
           class="border-b border-gray-100 transition-colors last:border-b-0 hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/50"
         >
@@ -123,6 +123,11 @@
                 {{ t('modelPlaza.table.reasoningMultiplierBadge', { effort, multiplier }) }}
               </span>
             </div>
+            <!-- Token 模型的参考费仍按秒计，放在模型名下，避免混入每百万 Token 单价。 -->
+            <PlazaReferenceVideoPrices
+              v-if="billingMode(m) === BILLING_MODE_TOKEN && referencePrices.length"
+              :prices="referencePrices"
+            />
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;档位标签只放输入列,其余列按行对齐 -->
@@ -204,6 +209,9 @@
           <!-- 按次 / 按图片 / 视频按秒计费:实付区整体合并,每档标明对应单位 -->
           <template v-else>
             <td colspan="3" class="pz-cell px-3 py-2.5 align-middle">
+              <div v-if="referencePrices.length" class="mb-1 text-xs font-medium text-gray-600 dark:text-dark-300">
+                {{ t('modelPlaza.table.generatedVideo') }}
+              </div>
               <div
                 v-if="requestIntervals(m).length"
                 class="flex flex-wrap items-center gap-1.5"
@@ -225,6 +233,7 @@
                 <span class="ml-1 text-xs text-gray-400 dark:text-dark-500">{{ perUnitSuffix(m) }}</span>
               </template>
               <span v-else class="text-gray-400 dark:text-dark-500">-</span>
+              <PlazaReferenceVideoPrices v-if="referencePrices.length" :prices="referencePrices" />
             </td>
           </template>
 
@@ -345,6 +354,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import PlazaReferenceVideoPrices from './PlazaReferenceVideoPrices.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatScaled, resolveIntervalPrices } from '@/utils/pricing'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
@@ -424,6 +434,9 @@ const sortedModels = computed(() => {
 })
 
 const effectiveRate = computed(() => props.userRateMultiplier ?? props.rateMultiplier)
+const videoRate = computed(() => Math.max(0,
+  props.videoRateIndependent ? (props.videoRateMultiplier ?? 1) : effectiveRate.value
+))
 const hasCustomRate = computed(
   () => props.userRateMultiplier != null && props.userRateMultiplier !== props.rateMultiplier
 )
@@ -465,13 +478,28 @@ interface PlazaRow {
   model: PlazaModel
   period: PlazaTimePricingPeriod | null
   key: string
+  referencePrices: [string, string][]
+}
+
+// 参考费独立于生成计费模式，始终按视频倍率和参考时长计价。
+function referenceVideoPrices(m: PlazaModel): [string, string][] {
+  const pricing = m.pricing
+  if (!pricing || pricing.billing_mode === BILLING_MODE_IMAGE) return []
+  const tiers = Object.entries(pricing.reference_video_prices_per_second ?? {})
+    .sort(([a], [b]) => parseInt(a, 10) - parseInt(b, 10))
+  if (pricing.reference_video_price_per_second != null) {
+    tiers.push([t('modelPlaza.table.defaultPrice'), pricing.reference_video_price_per_second])
+  }
+  return tiers.map(([label, price]) => [label, formatScaled(price * videoRate.value, 1, MIN_DECIMALS)])
 }
 
 const rows = computed<PlazaRow[]>(() =>
   sortedModels.value.flatMap((m) => {
-    const base: PlazaRow = { model: m, period: null, key: `${m.platform}:${m.name}` }
+    const base: PlazaRow = {
+      model: m, period: null, key: `${m.platform}:${m.name}`, referencePrices: referenceVideoPrices(m)
+    }
     const periodRows = timePeriods(m).map<PlazaRow>((p, idx) => ({
-      model: m,
+      ...base,
       period: p,
       key: `${m.platform}:${m.name}:${idx}`
     }))
@@ -499,9 +527,7 @@ function usesIndependentMediaRate(m: PlazaModel): boolean {
 
 /** 非 token 行的生效倍率，图片和视频可分别覆盖通用倍率。 */
 function requestRate(m: PlazaModel): number {
-  if (billingMode(m) === BILLING_MODE_VIDEO && props.videoRateIndependent === true) {
-    return Math.max(0, props.videoRateMultiplier ?? 1)
-  }
+  if (billingMode(m) === BILLING_MODE_VIDEO) return videoRate.value
   return billingMode(m) === BILLING_MODE_IMAGE && props.imageRateIndependent === true
     ? (props.imageRateMultiplier ?? 1)
     : effectiveRate.value

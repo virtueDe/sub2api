@@ -182,6 +182,54 @@ describe('PlazaModelPricingTable', () => {
     wrapper.unmount()
   })
 
+  it('separates generation and reference video prices, keeping the default and zero overrides', () => {
+    const model = tokenModel({ name: 'happywan', platform: 'kling', official_pricing: null })
+    model.pricing!.billing_mode = 'video'
+    model.pricing!.intervals = [{
+      min_tokens: 0, max_tokens: null, tier_label: '720p',
+      input_price: null, output_price: null, cache_write_price: null,
+      cache_read_price: null, per_request_price: 0.31
+    }]
+    model.pricing!.reference_video_price_per_second = 0.19
+    model.pricing!.reference_video_prices_per_second = { '1080p': 0.551, '720p': 0, '480p': 0.19 }
+    const wrapper = mountTable([model], 1, 0.5)
+    const paid = wrapper.get('tbody .pz-cell')
+    expect(paid.text()).toContain('modelPlaza.table.generatedVideo')
+    expect(paid.text()).toContain('$0.155')
+    const reference = paid.get('[data-testid="reference-video-prices"]')
+    expect(reference.text()).toContain('modelPlaza.table.referenceVideo')
+    expect(reference.text()).toContain('modelPlaza.table.defaultPrice')
+    expect(reference.text()).toMatch(/480p.*\$0\.095.*720p.*\$0\.00.*1080p.*\$0\.2755/)
+    expect(reference.text().match(/\$0\.095/g)).toHaveLength(2)
+    expect(reference.text()).toContain('modelPlaza.table.perUnitSecond')
+    wrapper.unmount()
+  })
+
+  it.each(['video', 'per_request', 'token'] as const)('uses the independent video rate for %s reference fees', (mode) => {
+    const m = tokenModel({ name: 'sd-2.6-flash', official_pricing: null })
+    m.pricing!.billing_mode = mode
+    m.pricing!.reference_video_prices_per_second = { '720p': 0.19, '1080p': 0.551 }
+    const wrapper = mountTable([m], 1, 0.5, { videoRateIndependent: true, videoRateMultiplier: 0.2 })
+    const ref = wrapper.get('[data-testid="reference-video-prices"]')
+    expect(ref.text()).toMatch(/720p.*\$0\.038.*1080p.*\$0\.1102/)
+    expect(ref.text()).not.toContain('modelPlaza.table.defaultPrice')
+    expect(ref.text()).toContain('modelPlaza.table.perUnitSecond')
+    wrapper.unmount()
+  })
+
+  it('distinguishes a zero default reference price from an unconfigured model', () => {
+    const m = tokenModel({ name: 'video-free' })
+    m.pricing!.billing_mode = 'video'
+    m.pricing!.reference_video_price_per_second = 0
+    const other = tokenModel({ name: 'video-plain' })
+    other.pricing!.billing_mode = 'video'
+    const wrapper = mountTable([m, other], 1)
+    const refs = wrapper.findAll('[data-testid="reference-video-prices"]')
+    expect(refs).toHaveLength(1)
+    expect(refs[0].text()).toContain('$0.00')
+    wrapper.unmount()
+  })
+
   it('shows the configured SDG video prices per second without token scaling', () => {
     const models = [
       ['sdg-2.5-720p', 1.12], ['sdg-2.5-480p', 0.64], ['sdg-2.5-1080p', 2.07]

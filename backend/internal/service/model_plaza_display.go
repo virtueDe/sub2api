@@ -336,4 +336,13 @@ func (s *ModelPlazaService) fillManualDisplayPricing(ctx context.Context, m *Pla
 		m.Pricing = synthesizePricingFromLiteLLM(s.pricingService.GetModelPricing(pricingModel), nil)
 	}
 	s.fillDisplayPricingForModel(ctx, m, g, pricingModel)
+	// VideoReferenceTariff 优先匹配公开模型。命中时即使未配参考费，也不能套用映射目标的参考价。
+	if pricingModel != m.Name && m.Pricing != nil {
+		if card := matchGroupModelPricing(g, m.Name); card != nil {
+			display := *m.Pricing
+			display.ReferenceVideoPricePerSecond = card.ReferenceVideoPricePerSecond
+			display.ReferenceVideoPricesPerSecond = card.ReferenceVideoPricesPerSecond
+			m.Pricing = &display
+		}
+	}
 }

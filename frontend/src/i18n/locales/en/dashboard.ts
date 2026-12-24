@@ -752,6 +752,10 @@ export default {
       perUnitRequest: '/ request',
       perUnitImage: '/ image',
       perUnitSecond: '/ second',
+      generatedVideo: 'Generated video',
+      referenceVideo: 'Reference video',
+      referenceVideoHint: 'Charged separately for the total duration of reference videos at the output resolution rate.',
+      defaultPrice: 'Default',
       perRequest: 'Per request',
       perImage: 'Per image',
       perVideo: 'Video (per second)'

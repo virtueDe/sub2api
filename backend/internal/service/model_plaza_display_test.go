@@ -177,6 +177,10 @@ func TestModelPlazaDisplayManualPricingMatchesBilling(t *testing.T) {
 				ModelPricing: []ChannelModelPricing{{Models: []string{"priced-model"}, BillingMode: mode, PerRequestPrice: testPtrFloat64(0.03), InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(0)}},
 			}
 			channel := plazaPricedChannel(1, "channel", []int64{21}, PlatformOpenAI, "priced-model")
+			if mode != BillingModeImage {
+				g.ModelPricing[0].ReferenceVideoPricePerSecond = testPtrFloat64(0.19)
+				g.ModelPricing[0].ReferenceVideoPricesPerSecond = map[string]*float64{"720p": testPtrFloat64(0.31)}
+			}
 			channel.ModelPricing[0].InputPrice = testPtrFloat64(99)
 			channel.ModelPricing[0].PerRequestPrice = testPtrFloat64(99)
 			svc := newPlazaServiceWithBilling([]Channel{channel}, []Group{g}, map[int64]string{21: PlatformOpenAI}, nil)
@@ -187,6 +191,8 @@ func TestModelPlazaDisplayManualPricingMatchesBilling(t *testing.T) {
 			require.Len(t, out[0].Models, 1)
 			p := out[0].Models[0].Pricing
 			require.Equal(t, mode, p.BillingMode)
+			require.Equal(t, g.ModelPricing[0].ReferenceVideoPricePerSecond, p.ReferenceVideoPricePerSecond)
+			require.Equal(t, g.ModelPricing[0].ReferenceVideoPricesPerSecond, p.ReferenceVideoPricesPerSecond)
 			if mode != BillingModeToken {
 				require.Equal(t, 0.03, *p.PerRequestPrice)
 			} else {
@@ -196,6 +202,43 @@ func TestModelPlazaDisplayManualPricingMatchesBilling(t *testing.T) {
 			require.Nil(t, out[0].Models[0].TimePricing)
 		})
 	}
+}
+
+func TestModelPlazaReferencePriceUsesPublicModelCard(t *testing.T) {
+	group := Group{ID: 64, Platform: PlatformOpenAI, RateMultiplier: 1, ModelPricing: []ChannelModelPricing{
+		{Models: []string{"sd-2.6-flash"}, BillingMode: BillingModeVideo, PerRequestPrice: testPtrFloat64(0.19),
+			ReferenceVideoPricesPerSecond: map[string]*float64{"720p": testPtrFloat64(0.19), "1080p": testPtrFloat64(0.551)}},
+		{Models: []string{"sd-2.0-mini"}, BillingMode: BillingModeVideo, PerRequestPrice: testPtrFloat64(0.175)},
+		{Models: []string{"mapped-video"}, BillingMode: BillingModeVideo, PerRequestPrice: testPtrFloat64(0.3),
+			ReferenceVideoPricePerSecond: testPtrFloat64(0.8)},
+	}}
+	channel := plazaPricedChannel(1, "channel", []int64{group.ID}, PlatformOpenAI, "mapped-video")
+	channel.BillingModelSource = BillingModelSourceChannelMapped
+	channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {"sd-2.6-flash": "mapped-video", "sd-2.0-mini": "mapped-video"}}
+	svc := newPlazaServiceWithBilling([]Channel{channel}, []Group{group}, map[int64]string{group.ID: PlatformOpenAI}, nil)
+	svc.accountRepo = &plazaDisplayAccountsRepo{groups: map[int64][]Account{
+		group.ID: {plazaDisplayAccount(PlatformOpenAI, "sd-2.6-flash", "sd-2.0-mini", "mapped-video")},
+	}}
+	out, err := svc.ListDisplayGroups(context.Background(), ModelPlazaDisplayConfig{Mode: "manual", Groups: []ModelPlazaDisplayGroup{{GroupID: group.ID}}})
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	models := plazaModelsByName(out[0].Models)
+	for _, name := range []string{"sd-2.6-flash", "sd-2.0-mini"} {
+		p := models[name].Pricing
+		require.NotNil(t, p)
+		require.Equal(t, 0.3, *p.PerRequestPrice, "generation still uses the mapped price")
+		require.Nil(t, p.ReferenceVideoPricePerSecond, "the mapped model's reference fee must not leak to %s", name)
+	}
+	require.Equal(t, group.ModelPricing[0].ReferenceVideoPricesPerSecond, models["sd-2.6-flash"].Pricing.ReferenceVideoPricesPerSecond)
+	require.Empty(t, models["sd-2.0-mini"].Pricing.ReferenceVideoPricesPerSecond)
+	require.Equal(t, 0.8, *models["mapped-video"].Pricing.ReferenceVideoPricePerSecond)
+
+	automatic, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, automatic, 1)
+	autoModels := plazaModelsByName(automatic[0].Models)
+	require.NotNil(t, autoModels["sd-2.6-flash"].Pricing)
+	require.Equal(t, group.ModelPricing[0].ReferenceVideoPricesPerSecond, autoModels["sd-2.6-flash"].Pricing.ReferenceVideoPricesPerSecond)
 }
 
 func TestModelPlazaDisplayManualShowsChannelRatesForAccountModels(t *testing.T) {
