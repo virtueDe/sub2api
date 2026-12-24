@@ -212,7 +212,14 @@ type usageRuns []*usageRun
 func (h usageRuns) Len() int           { return len(h) }
 func (h usageRuns) Less(i, j int) bool { return h[i].id < h[j].id }
 func (h usageRuns) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *usageRuns) Push(x any)        { *h = append(*h, x.(*usageRun)) }
+func (h *usageRuns) Push(x any) {
+	run, ok := x.(*usageRun)
+	if !ok {
+		panic("usageRuns: invalid element type")
+	}
+	*h = append(*h, run)
+}
+
 func (h *usageRuns) Pop() any {
 	old := *h
 	last := old[len(old)-1]

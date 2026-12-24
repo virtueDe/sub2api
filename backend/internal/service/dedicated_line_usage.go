@@ -305,7 +305,14 @@ type usageSample []LineUsageRecord
 func (h usageSample) Len() int           { return len(h) }
 func (h usageSample) Less(i, j int) bool { return compareUsage(h[i], h[j]) < 0 }
 func (h usageSample) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *usageSample) Push(x any)        { *h = append(*h, x.(LineUsageRecord)) }
+func (h *usageSample) Push(x any) {
+	record, ok := x.(LineUsageRecord)
+	if !ok {
+		panic("usageSample: invalid element type")
+	}
+	*h = append(*h, record)
+}
+
 func (h *usageSample) Pop() any {
 	old := *h
 	last := old[len(old)-1]
