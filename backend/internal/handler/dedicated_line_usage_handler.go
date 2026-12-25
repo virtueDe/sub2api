@@ -92,6 +92,23 @@ func lineUsageUpload(c *gin.Context, preview bool) (service.LineUsageUpload, boo
 	return in, true
 }
 
+func (h *DedicatedLineHandler) AdminUsageDates(c *gin.Context) {
+	userID := lineID(c)
+	if userID == 0 {
+		return
+	}
+	var query struct {
+		LineID   int64 `form:"line_id" binding:"gt=0"`
+		Revision int64 `form:"revision" binding:"gt=0"`
+	}
+	if err := c.ShouldBindQuery(&query); err != nil {
+		response.BadRequest(c, "请重新打开专线配置")
+		return
+	}
+	dates, err := h.lines.AdminUsageDates(c.Request.Context(), userID, query.LineID, query.Revision)
+	lineRespond(c, dates, err)
+}
+
 func (h *DedicatedLineHandler) PreviewUsage(c *gin.Context) {
 	if !h.upload.TryLock() {
 		response.Error(c, http.StatusTooManyRequests, "专线导入繁忙，请稍后重试")

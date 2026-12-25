@@ -89,6 +89,23 @@ func TestDedicatedLineUsageConfirmNeedsOnlyReceipt(t *testing.T) {
 	}
 }
 
+func TestDedicatedLineAdminUsageDatesRequiresTarget(t *testing.T) {
+	h := &DedicatedLineHandler{}
+	router := gin.New()
+	router.GET("/users/:id/usage/dates", h.AdminUsageDates)
+	for _, path := range []string{
+		"/users/0/usage/dates?line_id=2&revision=7",
+		"/users/9/usage/dates?line_id=2",
+		"/users/9/usage/dates?revision=7",
+		"/users/9/usage/dates?line_id=-1&revision=7",
+		"/users/9/usage/dates?line_id=2&revision=x",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusBadRequest, w.Code, path)
+	}
+}
+
 func TestDedicatedLineUsageRequiresLogin(t *testing.T) {
 	h := &DedicatedLineHandler{}
 	for _, fn := range []gin.HandlerFunc{h.PreviewUsage, h.ImportUsage, h.UsageBatches, h.UsageRecords, h.UsageImportStatus, h.DiscardUsagePreview} {

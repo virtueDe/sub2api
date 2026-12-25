@@ -34,6 +34,7 @@ var (
 type LineUsageRepository interface {
 	HasPaidRecordPeriods(context.Context, *DedicatedLine, []time.Time) (bool, error)
 	PublishUsage(context.Context, *DedicatedLine, int64, *LineUsageImport) (*LineUsageBatch, error)
+	AdminUsageDates(context.Context, int64, int64, int64) ([]string, error)
 	UsageBatches(context.Context, int64) ([]LineUsageBatch, error)
 	UsageRecords(context.Context, int64, int64, int, int) ([]LineUsageRecord, int64, error)
 }
@@ -334,6 +335,10 @@ func (data *LineUsageImport) sample(r LineUsageRecord) {
 	}
 	(*h)[0] = r
 	heap.Fix(h, 0)
+}
+
+func (s *DedicatedLineService) AdminUsageDates(ctx context.Context, userID, lineID, revision int64) ([]string, error) {
+	return s.repo.AdminUsageDates(ctx, userID, lineID, revision)
 }
 
 func (s *DedicatedLineService) UsageBatches(ctx context.Context, userID int64) ([]LineUsageBatch, error) {

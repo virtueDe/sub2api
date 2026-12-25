@@ -111,6 +111,25 @@ func copyLineUsage(ctx context.Context, tx *sql.Tx, id, lineID int64, data *serv
 	})
 }
 
+// Export ranges can have gaps. used_at already stores the UTC+8 wall time.
+func (r *dedicatedLineRepository) AdminUsageDates(ctx context.Context, userID, lineID, revision int64) ([]string, error) {
+	var dates []string
+	err := r.db.QueryRowContext(ctx, `SELECT ARRAY(
+ SELECT to_char(MIN(r.used_at),'YYYY-MM-DD HH24:MI:SS') ||
+   CASE WHEN MIN(r.used_at) = MAX(r.used_at) THEN ''
+        ELSE ' – ' || to_char(MAX(r.used_at),'HH24:MI:SS') END
+ FROM dedicated_line_usage_batches b JOIN dedicated_line_usage_records r ON r.batch_id=b.id
+ WHERE b.line_id=l.id AND b.key_digest=l.key_digest
+ GROUP BY r.used_at::date ORDER BY r.used_at::date DESC
+)
+ FROM dedicated_lines l JOIN users u ON u.id=l.user_id AND u.deleted_at IS NULL
+ WHERE l.user_id=$1 AND l.id=$2 AND l.revision=$3 AND l.enabled`, userID, lineID, revision).Scan(pq.Array(&dates))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrLineChanged
+	}
+	return dates, err
+}
+
 // Always scope both reads to the authenticated owner's currently enabled key.
 // A new key on the same user must not inherit the previous key's history.
 const lineUsageScope = ` FROM dedicated_line_usage_batches b

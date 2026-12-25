@@ -1,6 +1,7 @@
 export default {
   usage: {
     importTitle: 'Import dedicated line usage',
+    importedDates: 'First and last usage per day (UTC+8)',
     history: 'Usage history',
     title: 'Dedicated line usage',
     choose: 'Select the CSV exported from the dedicated line',

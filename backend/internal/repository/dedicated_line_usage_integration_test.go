@@ -50,14 +50,22 @@ func usageFixture(t *testing.T) (*service.DedicatedLineService, service.Dedicate
 func TestDedicatedLineUsagePublishAndIsolation(t *testing.T) {
 	s, r, l, admin := usageFixture(t)
 	ctx := context.Background()
+	checkDates := func(want []string) {
+		t.Helper()
+		dates, err := s.AdminUsageDates(ctx, l.UserID, l.ID, l.Revision)
+		require.NoError(t, err)
+		require.Equal(t, want, dates)
+	}
 	const header = "时间,类型,令牌,分组,模型,流,输入 Token,输出 Token,缓存读取,缓存写入,费用,耗时,IP,请求 ID,详情\n"
-	const row = "2026-12-17 12:00:00,消耗,demo,group,model,否,100,55,30,21,SECRET_FEE,2s,192.0.2.1,"
+	const fields = ",消耗,demo,group,model,否,100,55,30,21,SECRET_FEE,2s,192.0.2.1,"
+	const row = "2026-12-17 12:04:05" + fields
 	in := service.LineUsageUpload{AdminID: admin, UserID: l.UserID, LineID: l.ID, Revision: l.Revision, Start: "2026-12-11 00:00:00", End: "2026-12-17 23:59:59", File: []byte(header + row + "r1,ok\n" + row + "r2,ok")}
 	preview, err := s.PreviewUsage(ctx, in)
 	require.NoError(t, err)
 	before, err := s.UsageBatches(ctx, l.UserID)
 	require.NoError(t, err)
 	require.Empty(t, before)
+	checkDates([]string{})
 	in.PreviewToken = preview.PreviewToken
 	result, err := s.ImportUsage(ctx, in)
 	require.NoError(t, err)
@@ -68,6 +76,9 @@ func TestDedicatedLineUsagePublishAndIsolation(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Equal(t, in.Start, list[0].Start)
 	require.Equal(t, in.End, list[0].End)
+	checkDates([]string{"2026-12-17 12:04:05"})
+	_, err = s.AdminUsageDates(ctx, admin, l.ID, l.Revision)
+	require.ErrorIs(t, err, service.ErrLineChanged)
 	for page := 1; page <= 3; page++ {
 		data, total, err := s.UsageRecords(ctx, l.UserID, result.ID, page, 1)
 		require.NoError(t, err)
@@ -83,7 +94,8 @@ func TestDedicatedLineUsagePublishAndIsolation(t *testing.T) {
 	_, err = s.ImportUsage(ctx, in)
 	require.ErrorIs(t, err, service.ErrLineUsageDuplicate)
 	// A partially overlapping upload must roll back the new rows as well.
-	in.File = []byte(header + row + "r3,ok\n" + row + "r1,ok")
+	const earlier = "2026-12-12 23:59:59" + fields
+	in.File = []byte(header + earlier + "r3,ok\n" + row + "r1,ok")
 	preview, err = s.PreviewUsage(ctx, in)
 	require.NoError(t, err)
 	in.PreviewToken = preview.PreviewToken
@@ -95,12 +107,26 @@ func TestDedicatedLineUsagePublishAndIsolation(t *testing.T) {
 	list, err = s.UsageBatches(ctx, l.UserID)
 	require.NoError(t, err)
 	require.Len(t, list, 1)
+	checkDates([]string{"2026-12-17 12:04:05"})
+	// Same day in two batches, with a gap between the actual usage dates.
+	in.File = []byte(header + earlier + "r3,ok\n" + "2026-12-17 00:01:02" + fields + "r4,ok")
+	preview, err = s.PreviewUsage(ctx, in)
+	require.NoError(t, err)
+	in.PreviewToken = preview.PreviewToken
+	_, err = s.ImportUsage(ctx, in)
+	require.NoError(t, err)
+	checkDates([]string{"2026-12-17 00:01:02 – 12:04:05", "2026-12-12 23:59:59"})
 	after, err := r.Get(ctx, l.ID)
 	require.NoError(t, err)
 	require.True(t, l.Balance.Equal(after.Balance))
 	require.Equal(t, l.Revision, after.Revision)
 	l.KeyDigest = uuid.NewString()
 	require.NoError(t, r.Save(ctx, l))
+	_, err = s.AdminUsageDates(ctx, l.UserID, l.ID, l.Revision)
+	require.ErrorIs(t, err, service.ErrLineChanged)
+	dates, err := s.AdminUsageDates(ctx, l.UserID, l.ID, l.Revision+1)
+	require.NoError(t, err)
+	require.Empty(t, dates)
 	list, err = s.UsageBatches(ctx, l.UserID)
 	require.NoError(t, err)
 	require.Empty(t, list)
@@ -140,6 +166,9 @@ func TestDedicatedLineMultipleBindingsUsageIsolation(t *testing.T) {
 	}
 	requestID := "multi-" + uuid.NewString()
 	batchA := publish(first, requestID)
+	dates, err := s.AdminUsageDates(ctx, second.UserID, second.ID, second.Revision)
+	require.NoError(t, err)
+	require.Empty(t, dates)
 	batchB := publish(&second, requestID)
 	batches, err := s.UsageBatches(ctx, first.UserID)
 	require.NoError(t, err)

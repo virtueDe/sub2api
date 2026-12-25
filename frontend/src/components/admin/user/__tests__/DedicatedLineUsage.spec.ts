@@ -29,18 +29,28 @@ const done = { state: 'done', upload_id: 'upload', processed: batch.count, batch
 const button = (w: ReturnType<typeof mount>, key: string) => w.findAll('button').find(el => el.text().includes(key))!
 
 describe('dedicated line usage publication', () => {
-  beforeEach(() => { vi.resetAllMocks() })
+  beforeEach(() => {
+    vi.resetAllMocks()
+    api.get.mockResolvedValue({ data: [] })
+  })
 
   it.each(['quota', 'runpay'])('previews all pages, checks ownership and submits an enabled %s line exactly once', async billing_mode => {
-    api.get.mockImplementation(async (url: string) => ({
-      data: url.endsWith('/bills')
-        ? { items: [], total: 0, page: 1, page_size: 20 }
-        : [{ ...config, id: 4, name: 'First' }, { ...config, billing_mode, settlement_cycle: 'daily' }]
-    }))
+    let dates: string[] = []
+    api.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/usage/dates')) return { data: dates }
+      if (url.endsWith('/bills')) return { data: { items: [], total: 0, page: 1, page_size: 20 } }
+      return { data: [{ ...config, id: 4, name: 'First' }, { ...config, billing_mode, settlement_cycle: 'daily' }] }
+    })
     api.post.mockResolvedValueOnce({ data: preview }).mockResolvedValueOnce({ data: done })
     const w = mount(DedicatedLineModal, { props: { user }, global })
     await flushPromises()
-    await w.findAll('article')[1].findAll('button').find(el => el.text().includes('usage.importTitle'))!.trigger('click')
+    const openImport = () => w.findAll('article')[1].findAll('button').find(el => el.text().includes('usage.importTitle'))!.trigger('click')
+    await openImport()
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith('/admin/dedicated-lines/users/19/usage/dates', {
+      params: { line_id: 5, revision: 2 }, signal: expect.any(AbortSignal)
+    })
+    expect(w.text()).toContain('usage.empty')
     const input = w.get('input[type=file]')
     const file = new File(['example'], 'usage-logs-20261211-20261217.csv')
     Object.defineProperty(input.element, 'files', { value: [file] })
@@ -73,6 +83,39 @@ describe('dedicated line usage publication', () => {
     expect(api.post.mock.calls[1][1].get('preview_token')).toBe('receipt')
     expect(api.showSuccess).toHaveBeenCalledOnce()
     expect(w.findComponent(DedicatedLineUsageImport).exists()).toBe(false)
+    dates = ['2026-12-17 00:01:02 – 12:04:05', '2026-12-12 23:59:59']
+    await openImport()
+    await flushPromises()
+    expect(w.findAll('section li').map(el => el.text())).toEqual(dates)
+    expect(w.text()).not.toContain('demo-token')
+    expect(w.find('table').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('discards stale dates on line changes and distinguishes a failed refresh from empty history', async () => {
+    let finish!: (result: { data: string[] }) => void
+    const first = '2026-12-15 09:08:07'
+    const latest = '2026-12-16 00:00:00 – 23:59:59'
+    api.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ data: [first] })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ data: [latest, first] })
+    const w = mount(DedicatedLineUsageImport, { props: { user, config }, global })
+    const signal = api.get.mock.calls[0][1].signal
+    await w.setProps({ config: { ...config, id: 6 } })
+    expect(signal.aborted).toBe(true)
+    finish({ data: ['2026-12-01 10:00:00'] })
+    await flushPromises()
+    expect(w.findAll('section li').map(el => el.text())).toEqual([first])
+    await button(w, 'common.refresh').trigger('click')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toContain('unavailable')
+    expect(w.text()).not.toContain('usage.empty')
+    expect(w.find('section li').exists()).toBe(false)
+    await button(w, 'common.refresh').trigger('click')
+    await flushPromises()
+    expect(w.findAll('section li').map(el => el.text())).toEqual([latest, first])
+    expect(w.find('[role=alert]').exists()).toBe(false)
     w.unmount()
   })
 

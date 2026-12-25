@@ -5,6 +5,21 @@
         <div class="break-all font-medium">{{ user.email }} · ID {{ user.id }}</div>
         <span class="break-all text-gray-500 dark:text-gray-400">{{ config.name }} · Key ••••{{ config.key_tail }}</span>
       </div>
+      <section class="space-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-medium">{{ t('dedicatedLine.usage.importedDates') }}</h3>
+          <button class="btn btn-secondary btn-xs" :disabled="!!datesRequest" @click="loadDates">
+            <Icon name="refresh" size="sm" class="mr-1.5" :class="{ 'animate-spin': datesRequest }" />
+            {{ t('common.refresh') }}
+          </button>
+        </div>
+        <p v-if="datesRequest" role="status" class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
+        <p v-else-if="datesError" role="alert" class="text-xs text-red-600 dark:text-red-400">{{ datesError }}</p>
+        <ul v-else-if="importedDates.length" class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto tabular-nums">
+          <li v-for="range in importedDates" :key="range" class="badge badge-gray">{{ range }}</li>
+        </ul>
+        <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ t('dedicatedLine.usage.empty') }}</p>
+      </section>
       <p v-if="byRecords" class="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('dedicatedLine.models.importHint') }}</p>
       <fieldset :disabled="busy" class="grid min-w-0 gap-4 sm:grid-cols-2">
         <label class="flex cursor-pointer flex-wrap items-center gap-3 rounded-xl border border-dashed border-gray-300 px-4 py-4 hover:border-primary-400 focus-within:ring-2 focus-within:ring-primary-500 dark:border-dark-600 sm:col-span-2">
@@ -106,6 +121,27 @@ const progressText = ref('')
 let uploadController: AbortController | undefined
 let previewOwner = props.user.id
 const error = ref('')
+const importedDates = shallowRef<string[]>([])
+const datesRequest = shallowRef<AbortController | null>(null)
+const datesError = ref('')
+
+async function loadDates() {
+  datesRequest.value?.abort()
+  const controller = new AbortController()
+  datesRequest.value = controller
+  importedDates.value = []
+  datesError.value = ''
+  try {
+    const dates = await lineUsageAPI.importedDates(props.user.id, props.config.id, props.config.revision, controller.signal)
+    if (!controller.signal.aborted) importedDates.value = dates
+  } catch (e) {
+    if (!controller.signal.aborted) datesError.value = (e as Error).message || t('dedicatedLine.loadFailed')
+  } finally {
+    if (!controller.signal.aborted) datesRequest.value = null
+  }
+}
+watch([() => props.user.id, () => props.config.id, () => props.config.revision], loadDates, { immediate: true })
+onBeforeUnmount(() => datesRequest.value?.abort())
 
 const wallTime = (s: string) => s.replace('T', ' ') + (s.length === 16 ? ':00' : '')
 const normalizedStart = computed(() => wallTime(start.value))

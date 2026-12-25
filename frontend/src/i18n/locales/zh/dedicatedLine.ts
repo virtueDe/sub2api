@@ -1,6 +1,7 @@
 export default {
   usage: {
     importTitle: '导入专线使用记录',
+    importedDates: '已导入记录的每日起止时间（北京时间）',
     history: '使用记录',
     title: '专线使用记录',
     choose: '选择专线后台导出的 CSV',

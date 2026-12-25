@@ -99,6 +99,11 @@ const mine = '/user/dedicated-line/usage'
 
 export const lineUsageAPI = {
   discard,
+  async importedDates(id: number, lineID: number, revision: number, signal: AbortSignal) {
+    return (await apiClient.get<string[]>(`${adminUsage(id)}/dates`, {
+      params: { line_id: lineID, revision }, signal
+    })).data
+  },
   async preview(id: number, data: LineUsageUpload, progress: (percent: number) => void, signal: AbortSignal) {
     let uploadID = ''
     const file = data.file

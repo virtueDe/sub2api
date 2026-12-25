@@ -48,6 +48,7 @@ func RegisterAdminRoutes(
 		lines.POST("/users/:id/models", h.DedicatedLine.Models)
 		lines.PUT("/users/:id", h.DedicatedLine.Configure)
 		lines.POST("/users/:id/disable", h.DedicatedLine.Disable)
+		lines.GET("/users/:id/usage/dates", h.DedicatedLine.AdminUsageDates)
 		lines.POST("/users/:id/usage/preview", h.DedicatedLine.PreviewUsage)
 		lines.POST("/users/:id/usage/import", h.DedicatedLine.ImportUsage)
 		lines.GET("/users/:id/usage/import/:upload", h.DedicatedLine.UsageImportStatus)
