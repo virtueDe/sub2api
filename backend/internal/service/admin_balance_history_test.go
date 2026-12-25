@@ -48,10 +48,10 @@ func TestMergeBalanceHistoryCodesIncludesAffiliateTransfersByDefault(t *testing.
 		},
 	}
 
-	got := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, pagination.PaginationParams{
+	got := mergeBalanceHistoryCodes(pagination.PaginationParams{
 		Page:     1,
 		PageSize: 2,
-	})
+	}, redeemCodes, affiliateCodes)
 
 	require.Len(t, got, 2)
 	require.Equal(t, RedeemTypeAffiliateBalance, got[0].Type)
@@ -69,6 +69,7 @@ func TestMergeBalanceHistoryCodesPaginatesAfterCombiningSources(t *testing.T) {
 	}
 
 	got := mergeBalanceHistoryCodes(
+		pagination.PaginationParams{Page: 2, PageSize: 2},
 		[]RedeemCode{
 			{ID: 1, Type: RedeemTypeBalance, UsedBy: &usedBy, UsedAt: at(4), CreatedAt: *at(4)},
 			{ID: 2, Type: RedeemTypeConcurrency, UsedBy: &usedBy, UsedAt: at(2), CreatedAt: *at(2)},
@@ -77,7 +78,6 @@ func TestMergeBalanceHistoryCodesPaginatesAfterCombiningSources(t *testing.T) {
 			{ID: -3, Type: RedeemTypeAffiliateBalance, UsedBy: &usedBy, UsedAt: at(3), CreatedAt: *at(3)},
 			{ID: -4, Type: RedeemTypeAffiliateBalance, UsedBy: &usedBy, UsedAt: at(1), CreatedAt: *at(1)},
 		},
-		pagination.PaginationParams{Page: 2, PageSize: 2},
 	)
 
 	require.Len(t, got, 2)

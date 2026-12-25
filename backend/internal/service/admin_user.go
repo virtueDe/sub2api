@@ -714,39 +714,31 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 // GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
-	if codeType == RedeemTypeAffiliateBalance {
-		codes, total, err := s.listAffiliateBalanceHistory(ctx, userID, params)
-		if err != nil {
-			return nil, 0, 0, err
+	var (
+		codes []RedeemCode
+		total int64
+		err   error
+	)
+	switch codeType {
+	case "":
+		codes, total, err = s.getAllUserBalanceHistory(ctx, userID, params)
+	case RedeemTypeAffiliateBalance:
+		codes, total, err = s.listAffiliateBalanceHistory(ctx, userID, params)
+	case RedeemTypeCheckInBalance:
+		codes, total, err = s.listCheckInBalanceHistory(ctx, userID, params)
+	case historyLineTransfer, historyLineReturn:
+		codes, total, err = s.listLineBalanceHistory(ctx, userID, codeType, params.Offset(), params.Limit())
+	default:
+		var result *pagination.PaginationResult
+		codes, result, err = s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
+		if err == nil {
+			total = result.Total
 		}
-		totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		return codes, total, totalRecharged, nil
 	}
-	if codeType == RedeemTypeCheckInBalance {
-		codes, total, err := s.listCheckInBalanceHistory(ctx, userID, params)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		return codes, total, totalRecharged, nil
-	}
-
-	if codeType == "" {
-		return s.getAllUserBalanceHistory(ctx, userID, params)
-	}
-
-	codes, result, err := s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	total := result.Total
-	// Aggregate total recharged amount (only once, regardless of type filter)
+	// A returned hold restores available balance, but is never a recharge.
 	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
@@ -754,7 +746,7 @@ func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int
 	return codes, total, totalRecharged, nil
 }
 
-func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, float64, error) {
+func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, error) {
 	needed := params.Offset() + params.Limit()
 	if needed < params.Limit() {
 		needed = params.Limit()
@@ -762,23 +754,22 @@ func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID 
 
 	redeemCodes, redeemTotal, err := s.listRedeemBalanceHistoryForMerge(ctx, userID, needed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	affiliateCodes, affiliateTotal, err := s.listAffiliateBalanceHistoryForMerge(ctx, userID, needed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	checkInCodes, checkInTotal, err := s.listCheckInBalanceHistoryForMerge(ctx, userID, needed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
-	codes := mergeBalanceHistoryCodesWithCheckIn(redeemCodes, affiliateCodes, checkInCodes, params)
-
-	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	lineCodes, lineTotal, err := s.listLineBalanceHistory(ctx, userID, "", 0, needed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
-	return codes, redeemTotal + affiliateTotal + checkInTotal, totalRecharged, nil
+	codes := mergeBalanceHistoryCodes(params, redeemCodes, affiliateCodes, checkInCodes, lineCodes)
+	return codes, redeemTotal + affiliateTotal + checkInTotal + lineTotal, nil
 }
 
 func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {
@@ -850,12 +841,12 @@ func (s *adminServiceImpl) listCheckInBalanceHistory(ctx context.Context, userID
 		return nil, 0, nil
 	}
 	rows, err := s.entClient.QueryContext(ctx, `
-SELECT id, reward::double precision, created_at
+SELECT id, CAST(reward AS double precision), created_at
 FROM check_in_records
 WHERE user_id = $1
 ORDER BY created_at DESC, id DESC
-OFFSET $2
-LIMIT $3`, userID, params.Offset(), params.Limit())
+LIMIT $2
+OFFSET $3`, userID, params.Limit(), params.Offset())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -914,14 +905,14 @@ func (s *adminServiceImpl) listAffiliateBalanceHistory(ctx context.Context, user
 
 	rows, err := s.entClient.QueryContext(ctx, `
 SELECT id,
-       amount::double precision,
+       CAST(amount AS double precision),
        created_at
 FROM user_affiliate_ledger
 WHERE user_id = $1
   AND action = 'transfer'
 ORDER BY created_at DESC, id DESC
-OFFSET $2
-LIMIT $3`, userID, params.Offset(), params.Limit())
+LIMIT $2
+OFFSET $3`, userID, params.Limit(), params.Offset())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -985,12 +976,11 @@ WHERE user_id = $1
 	return total.Int64, nil
 }
 
-func mergeBalanceHistoryCodes(redeemCodes, affiliateCodes []RedeemCode, params pagination.PaginationParams) []RedeemCode {
-	return mergeBalanceHistoryCodesWithCheckIn(redeemCodes, affiliateCodes, nil, params)
-}
-
-func mergeBalanceHistoryCodesWithCheckIn(redeemCodes, affiliateCodes, checkInCodes []RedeemCode, params pagination.PaginationParams) []RedeemCode {
-	combined := append(append(append([]RedeemCode{}, redeemCodes...), affiliateCodes...), checkInCodes...)
+func mergeBalanceHistoryCodes(params pagination.PaginationParams, sources ...[]RedeemCode) []RedeemCode {
+	var combined []RedeemCode
+	for _, source := range sources {
+		combined = append(combined, source...)
+	}
 	sort.SliceStable(combined, func(i, j int) bool {
 		return redeemCodeHistoryTime(combined[i]).After(redeemCodeHistoryTime(combined[j]))
 	})

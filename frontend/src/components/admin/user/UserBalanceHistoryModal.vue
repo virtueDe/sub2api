@@ -42,7 +42,7 @@
             <template v-else>&nbsp;</template>
           </p>
           <p class="ml-4 flex-shrink-0 text-xs text-gray-500 dark:text-dark-400">
-            {{ t('admin.users.totalRecharged') }}: <span class="font-semibold text-emerald-600 dark:text-emerald-400">${{ totalRecharged.toFixed(2) }}</span>
+            {{ t('admin.users.totalRecharged') }}: <span class="font-semibold text-emerald-600 dark:text-emerald-400">{{ totalRecharged === null ? '—' : `$${totalRecharged.toFixed(2)}` }}</span>
           </p>
         </div>
       </div>
@@ -85,6 +85,10 @@
         </svg>
       </div>
 
+      <p v-else-if="loadFailed" role="alert" class="py-8 text-center text-sm text-red-500">
+        {{ t('admin.users.failedToLoadBalanceHistory') }}
+      </p>
+
       <!-- Empty state -->
       <div v-else-if="history.length === 0" class="py-8 text-center">
         <p class="text-sm text-gray-500">{{ t('admin.users.noBalanceHistory') }}</p>
@@ -94,7 +98,7 @@
       <div v-else class="max-h-[28rem] space-y-3 overflow-y-auto">
         <div
           v-for="item in history"
-          :key="item.id"
+          :key="`${item.type}:${item.id}`"
           class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800"
         >
           <div class="flex items-start justify-between">
@@ -135,6 +139,9 @@
                 class="text-xs text-gray-400 dark:text-dark-500"
               >
                 {{ t('redeem.adminAdjustment') }}
+              </p>
+              <p v-else-if="isLineType(item.type)" class="text-xs text-gray-400 dark:text-dark-500">
+                {{ t('admin.users.lineTransferReference', { line: item.code, id: item.id }) }}
               </p>
               <p
                 v-else
@@ -187,9 +194,10 @@ const { t } = useI18n()
 
 const history = ref<BalanceHistoryItem[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const total = ref(0)
-const totalRecharged = ref(0)
+const totalRecharged = ref<number | null>(null)
 const pageSize = 15
 const typeFilter = ref('')
 let requestVersion = 0
@@ -205,6 +213,8 @@ const typeOptions = computed(() => [
   { value: 'affiliate_balance', label: t('admin.users.typeAffiliateBalance') },
   { value: 'admin_balance', label: t('admin.users.typeAdminBalance') },
   { value: 'checkin_balance', label: t('admin.users.typeCheckinBalance') },
+  { value: 'dedicated_line_transfer', label: t('admin.users.typeLineTransfer') },
+  { value: 'dedicated_line_return', label: t('admin.users.typeLineReturn') },
   { value: 'concurrency', label: t('admin.users.typeConcurrency') },
   { value: 'admin_concurrency', label: t('admin.users.typeAdminConcurrency') },
   { value: 'subscription', label: t('admin.users.typeSubscription') }
@@ -215,6 +225,7 @@ watch(() => props.show, (v) => {
   requestVersion++
   if (v && props.user) {
     typeFilter.value = ''
+    totalRecharged.value = null
     loadHistory(1)
   }
 })
@@ -223,6 +234,7 @@ const loadHistory = async (page: number) => {
   if (!props.user) return
   const version = ++requestVersion
   loading.value = true
+  loadFailed.value = false
   currentPage.value = page
   try {
     const res = await adminAPI.users.getUserBalanceHistory(
@@ -237,6 +249,9 @@ const loadHistory = async (page: number) => {
     totalRecharged.value = res.total_recharged || 0
   } catch (error) {
     if (version !== requestVersion) return
+    loadFailed.value = true
+    total.value = 0
+    totalRecharged.value = null
     console.error('Failed to load balance history:', error)
   } finally {
     if (version === requestVersion) loading.value = false
@@ -246,8 +261,8 @@ const loadHistory = async (page: number) => {
 // Helper: check if admin type
 const isAdminType = (type: string) => type === 'admin_balance' || type === 'admin_concurrency'
 
-// Helper: check if balance type (includes admin_balance)
-const isBalanceType = (type: string) => type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance' || type === 'checkin_balance'
+const isLineType = (type: string) => type === 'dedicated_line_transfer' || type === 'dedicated_line_return'
+const isBalanceType = (type: string) => isLineType(type) || type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance' || type === 'checkin_balance'
 
 // Helper: check if subscription type
 const isSubscriptionType = (type: string) => type === 'subscription'
@@ -309,6 +324,13 @@ const getItemTitle = (item: BalanceHistoryItem) => {
       return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
     case 'checkin_balance':
       return t('admin.users.typeCheckinBalance')
+    case 'dedicated_line_transfer':
+      if (item.status === 'completed') return t('admin.users.lineTransferCompleted')
+      if (item.status === 'pending') return t('admin.users.lineTransferPending')
+      if (item.status === 'returned') return t('admin.users.lineTransferReturned')
+      return t('admin.users.typeLineTransfer')
+    case 'dedicated_line_return':
+      return t('admin.users.typeLineReturn')
     case 'concurrency':
       return t('redeem.concurrencyAddedRedeem')
     case 'admin_concurrency':
@@ -320,8 +342,12 @@ const getItemTitle = (item: BalanceHistoryItem) => {
   }
 }
 
-// Format display value
+const lineAmount = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', signDisplay: 'always', maximumFractionDigits: 8
+})
+
 const formatValue = (item: BalanceHistoryItem) => {
+  if (isLineType(item.type)) return lineAmount.format(item.value)
   if (isBalanceType(item.type)) {
     const sign = item.value >= 0 ? '+' : ''
     return `${sign}$${item.value.toFixed(2)}`
