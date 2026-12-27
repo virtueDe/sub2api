@@ -703,7 +703,7 @@ describe('admin UsageView detail tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
-  it('forwards upstream status/model/account/group filters and shows both status columns on the errors tab', async () => {
+  const mountErrorsView = async () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
@@ -716,7 +716,28 @@ describe('admin UsageView detail tab filter forwarding', () => {
     })
     vi.advanceTimersByTime(120)
     await flushPromises()
+    return wrapper
+  }
 
+  const detailTab = (wrapper: Awaited<ReturnType<typeof mountErrorsView>>, key: 'usage' | 'errors') => {
+    const tab = wrapper.findAll('[data-testid="usage-detail-tab"]').find((item) => item.text() === 'usage.tabs.' + key)
+    if (!tab) throw new Error('Missing usage tab ' + key)
+    return tab
+  }
+
+  const deferErrorList = () => {
+    type Page = { items: { id: number }[]; total: number }
+    let resolve!: (page: Page) => void
+    let reject!: (error: Error) => void
+    listErrorLogs.mockReturnValueOnce(new Promise<Page>((res, rej) => {
+      resolve = res
+      reject = rej
+    }))
+    return { resolve, reject }
+  }
+
+  it('forwards upstream status/model/account/group filters and shows both status columns on the errors tab', async () => {
+    const wrapper = await mountErrorsView()
     // 模拟用户在过滤器里选择了模型/账户/分组
     const vm = wrapper.vm as any
     vm.filters.model = 'gpt-5.3-codex'
@@ -725,11 +746,7 @@ describe('admin UsageView detail tab filter forwarding', () => {
     vm.filters.status_code = 451
     await flushPromises()
 
-    // 按标签选择错误请求，避免二开生图标签改变按钮顺序。
-    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
-    const errorsTab = tabs.find((tab) => tab.text() === 'usage.tabs.errors')
-    expect(errorsTab).toBeDefined()
-    await errorsTab!.trigger('click')
+    await detailTab(wrapper, 'errors').trigger('click')
     await flushPromises()
 
     expect(listErrorLogs).toHaveBeenCalledWith(expect.objectContaining({
@@ -742,6 +759,7 @@ describe('admin UsageView detail tab filter forwarding', () => {
     expect(wrapper.findComponent({ name: 'OpsErrorLogTable' }).props('visibleColumnKeys')).toEqual(
       expect.arrayContaining(['status', 'client_status'])
     )
+    wrapper.unmount()
   })
 
   it('keeps the image records tab and forwards image-only filters', async () => {
@@ -770,6 +788,76 @@ describe('admin UsageView detail tab filter forwarding', () => {
       image_only: true,
       billing_mode: undefined,
     }), expect.anything())
+    wrapper.unmount()
+  })
+
+  it('keeps the latest error rows and total when requests finish in reverse order', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    listErrorLogs.mockResolvedValueOnce({ items: [{ id: 22 }], total: 22 })
+    await detailTab(wrapper, 'errors').trigger('click')
+    const vm = wrapper.vm as any
+    vm.filters.user_id = 2
+    vm.applyFilters()
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }))
+
+    first.resolve({ items: [{ id: 11 }], total: 11 })
+    await flushPromises()
+    expect(vm.errRows).toEqual([{ id: 22 }])
+    expect(vm.errTotal).toBe(22)
+    wrapper.unmount()
+  })
+
+  it('ignores a stale failure while the next error page is loading', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    const second = deferErrorList()
+    await detailTab(wrapper, 'errors').trigger('click')
+    const vm = wrapper.vm as any
+    vm.onErrPage(2)
+    first.reject(new Error('stale'))
+    await flushPromises()
+    expect(vm.appStore.showError).not.toHaveBeenCalled()
+    expect(vm.errLoading).toBe(true)
+
+    second.resolve({ items: [{ id: 21 }], total: 21 })
+    await flushPromises()
+    expect(vm.errLoading).toBe(false)
+    expect(vm.errRows).toEqual([{ id: 21 }])
+    wrapper.unmount()
+  })
+
+  it('discards pending results when filters change on another tab', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    await detailTab(wrapper, 'errors').trigger('click')
+    await detailTab(wrapper, 'usage').trigger('click')
+    const vm = wrapper.vm as any
+    vm.filters.user_id = 2
+    vm.applyFilters()
+    first.resolve({ items: [{ id: 11 }], total: 11 })
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenCalledTimes(1)
+    expect(vm.errRows).toEqual([])
+    expect(vm.errTotal).toBe(0)
+
+    await detailTab(wrapper, 'errors').trigger('click')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenCalledTimes(2)
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }))
+    wrapper.unmount()
+  })
+
+  it('does not notify after the view is unmounted', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    await detailTab(wrapper, 'errors').trigger('click')
+    const { showError } = (wrapper.vm as any).appStore
+    wrapper.unmount()
+    first.reject(new Error('unmounted'))
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
   })
 })
 
@@ -919,6 +1007,50 @@ describe('admin UsageView Excel export', () => {
 		expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
 			[0.001, 0, 0.020, 0.120, 0, 0],
 			[0, 0.003, 0, 0, 0.002, 0.004],
+		])
+	})
+
+	it('writes compressed xlsx output with buffer mode to avoid binary-string array conversion', async () => {
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+		await flushPromises()
+
+		expect(xlsxWrite).toHaveBeenCalledWith(expect.anything(), {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+		expect(saveAs).toHaveBeenCalledTimes(1)
+		const [blob, filename] = saveAs.mock.calls[0]
+		expect(blob).toBeInstanceOf(Blob)
+		expect((blob as Blob).type).toBe(
+			'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+		)
+		expect(filename).toMatch(/^usage_.*_to_.*\.xlsx$/)
+	})
+
+	it('produces a readable ZIP-compressed xlsx payload with SheetJS buffer output', async () => {
+		const actualXLSX = await vi.importActual<typeof import('xlsx')>('xlsx')
+		const ws = actualXLSX.utils.aoa_to_sheet([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
+		])
+		const wb = actualXLSX.utils.book_new()
+		actualXLSX.utils.book_append_sheet(wb, ws, 'Usage')
+
+		const output = actualXLSX.write(wb, {
+			bookType: 'xlsx',
+			type: 'buffer',
+			compression: true,
+		})
+
+		expect(ArrayBuffer.isView(output)).toBe(true)
+		expect(Array.from(output.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
+		expect(Array.from(output.slice(8, 10))).toEqual([0x08, 0x00])
+		const parsed = actualXLSX.read(output, { type: 'array' })
+		expect(actualXLSX.utils.sheet_to_json(parsed.Sheets.Usage, { header: 1 })).toEqual([
+			['Time', 'Model'],
+			['2026-12-24T00:00:00Z', 'gpt-5.6-sol'],
 		])
 	})
 })
