@@ -133,36 +133,46 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
 		// foreign-key read lock. Publication rechecks the revision after COPY.
 		var old service.DedicatedLine
 		err = tx.QueryRowContext(ctx, `SELECT id,user_id,name,endpoint,key_digest,key_tail,cost_price,sale_price,billing_mode,settlement_cycle,settlement_method,
-  billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),COALESCE(used,0)
+  billing_period_start,billing_period_used,COALESCE(billing_cost_price,0),COALESCE(billing_sale_price,0),COALESCE(used,$4::bigint),enabled
   FROM dedicated_lines WHERE user_id=$1 AND id=$2 AND revision=$3
   AND NOT EXISTS (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$2 AND status='pending') FOR NO KEY UPDATE`,
-			l.UserID, l.ID, l.Revision).Scan(&old.ID, &old.UserID, &old.Name, &old.Endpoint, &old.KeyDigest, &old.KeyTail,
+			l.UserID, l.ID, l.Revision, q.Used).Scan(&old.ID, &old.UserID, &old.Name, &old.Endpoint, &old.KeyDigest, &old.KeyTail,
 			&old.Cost, &old.Sale, &old.BillingMode, &old.SettlementCycle, &old.SettlementMethod, &old.BillingPeriodStart, &old.BillingPeriodUsed,
-			&old.BillingCost, &old.BillingSale, &old.Quota.Used)
+			&old.BillingCost, &old.BillingSale, &old.Quota.Used, &old.Enabled)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = service.ErrLineChanged
+			return service.ErrLineChanged
 		}
-		if err == nil && old.BillingMode == service.DedicatedLineBillingRunpay && !old.BillsFromRecords() &&
-			(l.SettlementMethod != old.SettlementMethod || l.BillingMode != old.BillingMode || l.SettlementCycle != old.SettlementCycle || l.KeyDigest != old.KeyDigest || l.Endpoint != old.Endpoint) {
-			if l.KeyDigest == old.KeyDigest && l.Endpoint == old.Endpoint {
-				if q.Used >= old.Quota.Used {
-					old.BillingPeriodUsed += q.Used - old.Quota.Used
-				} else {
-					old.BillingPeriodUsed += q.Used
-				}
+		if err != nil {
+			return err
+		}
+
+		// A lower reading can be stale. The same counter keeps its peak across
+		// periods and reactivation. Only an active period accrues the delta.
+		wasMetered := old.BillingMode == service.DedicatedLineBillingRunpay && old.SettlementMethod == service.LineMethodQuota
+		sameCounter := wasMetered && l.KeyDigest == old.KeyDigest && l.Endpoint == old.Endpoint
+		keepCounter := sameCounter && l.BillingMode == service.DedicatedLineBillingRunpay && l.SettlementMethod == service.LineMethodQuota
+		keepPeriod := old.Enabled && keepCounter && l.SettlementCycle == old.SettlementCycle
+		if sameCounter {
+			peak := max(old.Quota.Used, q.Used)
+			if old.Enabled {
+				old.BillingPeriodUsed += peak - old.Quota.Used
 			}
+			if keepCounter {
+				q.Used = peak
+			}
+		}
+		if old.Enabled && wasMetered && !keepPeriod {
 			err = insertRunpayBillTx(ctx, tx, &old, time.Now(), old.BillingPeriodUsed, false)
 		}
 		if err == nil {
-			unchangedRunpayTerms := `enabled AND billing_mode='runpay' AND $13::varchar='runpay' AND settlement_method='quota' AND $17::varchar='quota' AND key_digest=$5 AND endpoint=$3 AND settlement_cycle=$14::varchar`
 			err = updateLineQuotaTx(ctx, tx, l, &q, `UPDATE dedicated_lines SET
   name=$2,endpoint=$3,encrypted_key=$4,key_digest=$5::varchar,key_tail=$6,cost_price=$7,sale_price=$8,
   granted=$9,used=$10,available=$11,unlimited=$12,billing_mode=$13::varchar,settlement_cycle=$14::varchar,
   settlement_method=$17::varchar,model_prices=$18::jsonb,
-  billing_period_start=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_period_start ELSE NOW() END END,
-  billing_period_used=CASE WHEN `+unchangedRunpayTerms+` THEN billing_period_used + CASE WHEN $10::bigint>=COALESCE(used,$10::bigint) THEN $10::bigint-COALESCE(used,$10::bigint) ELSE $10::bigint END ELSE 0 END,
-  billing_cost_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_cost_price ELSE $7::numeric END END,
-  billing_sale_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN `+unchangedRunpayTerms+` THEN billing_sale_price ELSE $8::numeric END END,
+  billing_period_start=CASE WHEN $13::varchar='runpay' THEN CASE WHEN $19 THEN billing_period_start ELSE NOW() END END,
+  billing_period_used=CASE WHEN $19 THEN $20::bigint ELSE 0 END,
+  billing_cost_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN $19 THEN billing_cost_price ELSE $7::numeric END END,
+  billing_sale_price=CASE WHEN $13::varchar='runpay' THEN CASE WHEN $19 THEN billing_sale_price ELSE $8::numeric END END,
   enabled=true,revision=revision+1,checked_at=NOW(),attempted_at=NOW(),updated_at=NOW(),query_failed=false,
   exhausted_at=CASE WHEN $11::bigint=0 AND NOT $12::boolean THEN COALESCE(CASE WHEN key_digest=$5 THEN exhausted_at END,NOW()) END,
   alert_claimed_at=CASE WHEN $11=0 AND NOT $12 AND key_digest=$5 THEN alert_claimed_at END,
@@ -170,7 +180,8 @@ func (r *dedicatedLineRepository) Save(ctx context.Context, l *service.Dedicated
   WHERE user_id=$1 AND id=$16 AND revision=$15 AND NOT EXISTS
   (SELECT 1 FROM dedicated_line_transfers WHERE line_id=$16 AND status='pending') RETURNING id`,
 				l.UserID, l.Name, l.Endpoint, l.EncryptedKey, l.KeyDigest, l.KeyTail, l.Cost, l.Sale,
-				q.Granted, q.Used, q.Available, q.Unlimited, l.BillingMode, l.SettlementCycle, l.Revision, l.ID, l.SettlementMethod, string(prices))
+				q.Granted, q.Used, q.Available, q.Unlimited, l.BillingMode, l.SettlementCycle, l.Revision, l.ID, l.SettlementMethod, string(prices),
+				keepPeriod, old.BillingPeriodUsed)
 		}
 	}
 	if isUniqueConstraintViolation(err) {
@@ -261,10 +272,13 @@ func (r *dedicatedLineRepository) RecordCheck(ctx context.Context, l *service.De
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Advance the counter and its period charge atomically against the stored
+	// reading. A stale observation must not make recovery billable again.
+	const metered = `billing_mode='runpay' AND settlement_method='quota' AND billing_period_start IS NOT NULL`
 	err = updateLineQuotaTx(ctx, tx, l, q, `UPDATE dedicated_lines SET checked_at=NOW(),query_failed=false,
- granted=$3,used=$4,available=$5,unlimited=$6,
- billing_period_used=CASE WHEN billing_mode='runpay' AND settlement_method='quota' AND billing_period_start IS NOT NULL THEN
-   billing_period_used + CASE WHEN $4::bigint>=COALESCE(used,$4::bigint) THEN $4::bigint-COALESCE(used,$4::bigint) ELSE $4::bigint END
+ granted=$3,used=CASE WHEN `+metered+` THEN GREATEST(used,$4::bigint) ELSE $4 END,available=$5,unlimited=$6,
+ billing_period_used=CASE WHEN `+metered+` THEN
+   billing_period_used + GREATEST($4::bigint-used,0)
    ELSE billing_period_used END,
  exhausted_at=CASE WHEN $5::bigint=0 AND NOT $6::boolean THEN COALESCE(exhausted_at,NOW()) END,
  alert_claimed_at=CASE WHEN $5=0 AND NOT $6 THEN alert_claimed_at END,
