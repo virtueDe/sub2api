@@ -60,3 +60,28 @@ func TestImageStorageLocalEnv(t *testing.T) {
 	require.Equal(t, 3, cfg.ImageStorage.LocalCleanupIntervalHours)
 	require.Equal(t, 4, cfg.ImageStorage.LocalAlertThresholdGB)
 }
+
+func TestImageTaskResultsPrivateConfig(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("IMAGE_TASK_RESULTS_WRITE_PERCENT", "5")
+	t.Setenv("IMAGE_TASK_RESULTS_ENDPOINT", "https://storage.test")
+	t.Setenv("IMAGE_TASK_RESULTS_BUCKET", "private-results")
+	t.Setenv("IMAGE_TASK_RESULTS_ACCESS_KEY_ID", "test-id")
+	t.Setenv("IMAGE_TASK_RESULTS_SECRET_ACCESS_KEY", "test-secret")
+	t.Setenv("IMAGE_TASK_RESULTS_FORCE_PATH_STYLE", "true")
+	cfg, err := Load()
+	require.NoError(t, err)
+	c := cfg.ImageTaskResults
+	require.Equal(t, 5, c.WritePercent)
+	require.Equal(t, "private-results", c.Bucket)
+	require.True(t, c.ForcePathStyle)
+	require.Error(t, c.Validate(c.Bucket))
+	c.WritePercent = 101
+	require.Error(t, c.Validate(""))
+	c.WritePercent = 0
+	require.NoError(t, c.Validate(""))
+	c.Endpoint = "http://storage.test"
+	require.Error(t, c.Validate(""))
+	require.Error(t, (ImageTaskResultConfig{WritePercent: 1}).Validate(""))
+	require.NoError(t, (ImageTaskResultConfig{}).Validate(""))
+}

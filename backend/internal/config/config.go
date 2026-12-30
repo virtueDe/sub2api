@@ -111,7 +111,8 @@ type Config struct {
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 
-	ImageTaskResultTTLSeconds int `mapstructure:"image_task_result_ttl_seconds"`
+	ImageTaskResultTTLSeconds int                   `mapstructure:"image_task_result_ttl_seconds"`
+	ImageTaskResults          ImageTaskResultConfig `mapstructure:"image_task_results"`
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
@@ -319,6 +320,40 @@ type BatchImageConfig struct {
 	VertexOutputRetentionHours   int    `mapstructure:"vertex_output_retention_hours"`
 	VertexBatchPredictionBaseURL string `mapstructure:"vertex_batch_prediction_base_url"`
 	VertexGCSBaseURL             string `mapstructure:"vertex_gcs_base_url"`
+}
+
+// ImageTaskResultConfig is independent of public image delivery. A configured
+// bucket with zero write percent still serves previously published references.
+type ImageTaskResultConfig struct {
+	Endpoint        string `mapstructure:"endpoint"`
+	Region          string `mapstructure:"region"`
+	Bucket          string `mapstructure:"bucket"`
+	AccessKeyID     string `mapstructure:"access_key_id"`
+	SecretAccessKey string `mapstructure:"secret_access_key"`
+	ForcePathStyle  bool   `mapstructure:"force_path_style"`
+	WritePercent    int    `mapstructure:"write_percent"`
+}
+
+func (c ImageTaskResultConfig) Validate(imageBucket string) error {
+	if c.WritePercent < 0 || c.WritePercent > 100 {
+		return fmt.Errorf("image_task_results.write_percent must be between 0 and 100")
+	}
+	if c.Bucket == "" && c.WritePercent == 0 && c.AccessKeyID == "" && c.SecretAccessKey == "" && c.Endpoint == "" {
+		return nil
+	}
+	if strings.TrimSpace(c.Bucket) == "" || strings.TrimSpace(c.AccessKeyID) == "" || strings.TrimSpace(c.SecretAccessKey) == "" {
+		return fmt.Errorf("image_task_results requires a private bucket, access_key_id and secret_access_key")
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Bucket), strings.TrimSpace(imageBucket)) {
+		return fmt.Errorf("image_task_results must use a separate private bucket")
+	}
+	if c.Endpoint != "" {
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("image_task_results.endpoint must be an HTTPS endpoint without credentials, query or fragment")
+		}
+	}
+	return nil
 }
 
 // ImageStorageConfig 配置异步图片任务结果上传的 S3 兼容对象存储。
@@ -2550,6 +2585,13 @@ func setDefaults() {
 
 	// Async image task result retention.
 	viper.SetDefault("image_task_result_ttl_seconds", 86400)
+	viper.SetDefault("image_task_results.write_percent", 0)
+	viper.SetDefault("image_task_results.endpoint", "")
+	viper.SetDefault("image_task_results.region", "auto")
+	viper.SetDefault("image_task_results.bucket", "")
+	viper.SetDefault("image_task_results.access_key_id", "")
+	viper.SetDefault("image_task_results.secret_access_key", "")
+	viper.SetDefault("image_task_results.force_path_style", false)
 
 	// Image storage (async image task result offload to S3-compatible object storage)
 	viper.SetDefault("image_storage.enabled", false)
@@ -3005,6 +3047,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if err := c.ImageTaskResults.Validate(c.ImageStorage.Bucket); err != nil {
+		return err
+	}
 	if err := c.Database.ValidateStatisticsPools(); err != nil {
 		return err
 	}
