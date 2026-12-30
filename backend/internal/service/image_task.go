@@ -86,6 +86,12 @@ type ImageTaskStore interface {
 	Get(ctx context.Context, id string) (*ImageTaskRecord, error)
 }
 
+// Only a store that can atomically enforce a memory ceiling may take over
+// a failed private write. A lost CAS is final, just like a normal publish.
+type imageTaskFallbackStore interface {
+	CompareAndSwapFallback(context.Context, *ImageTaskRecord, *ImageTaskRecord, time.Duration) (bool, error)
+}
+
 // ImageStorageResolver reports the currently effective object-storage binding.
 // It exists so the async image feature can be switched on and off from the admin
 // UI without a restart: the wiring below is fixed at startup, but the answer to
@@ -378,7 +384,23 @@ func (s *ImageTaskService) finishCompleted(ctx context.Context, task *ImageTaskR
 			return nil, s.timeout(ctx, task)
 		}
 		if err != nil {
-			logger.FromContext(ctx).Error("image_task.result_write_failed", zap.String("task_id", task.ID), zap.Error(err))
+			log := logger.FromContext(ctx).With(zap.String("task_id", task.ID), zap.Int("result_bytes", len(result)))
+			log.Warn("image_task.result_write_failed", zap.Error(err))
+			if store, ok := s.store.(imageTaskFallbackStore); ok {
+				changed, fallbackErr := s.publishWith(ctx, task, &next, store.CompareAndSwapFallback)
+				if fallbackErr == nil {
+					if changed {
+						log.Warn("image_task.result_fallback_saved")
+					}
+					return nil, nil
+				}
+				log.Error("image_task.result_fallback_failed", zap.Error(fallbackErr))
+				if task.expired() {
+					return nil, s.timeout(ctx, task)
+				}
+			}
+			// A failed/indeterminate fallback must never replace a concurrent
+			// completion. Publish only a small failure against the original claim.
 			next.Status, next.HTTPStatus, next.Result = ImageTaskStatusFailed, http.StatusServiceUnavailable, nil
 			next.Error = imageTaskErrorJSON("api_error", "image task result storage unavailable")
 			changed, err := s.publish(ctx, task, &next)
@@ -393,7 +415,17 @@ func (s *ImageTaskService) finishCompleted(ctx context.Context, task *ImageTaskR
 	return nil, err
 }
 
-func (s *ImageTaskService) publish(ctx context.Context, task, next *ImageTaskRecord) (changed bool, timingErr error) {
+func (s *ImageTaskService) publish(ctx context.Context, task, next *ImageTaskRecord) (bool, error) {
+	changed, err := s.publishWith(ctx, task, next, s.store.CompareAndSwap)
+	if err != nil {
+		return false, imageTaskStoreError(err)
+	}
+	return changed, nil
+}
+
+func (s *ImageTaskService) publishWith(ctx context.Context, task, next *ImageTaskRecord,
+	cas func(context.Context, *ImageTaskRecord, *ImageTaskRecord, time.Duration) (bool, error),
+) (changed bool, timingErr error) {
 	phase := imagetiming.Start(ctx, "task_finalize", zap.String("task_id", task.ID), zap.String("task_status", next.Status), zap.Int("http_status", next.HTTPStatus))
 	defer func() {
 		phase.End(timingErr)
@@ -404,11 +436,7 @@ func (s *ImageTaskService) publish(ctx context.Context, task, next *ImageTaskRec
 	next.UploadClaim, next.UploadUntil, next.ExecutionUntil = "", 0, 0
 	next.CompletedAt = &completedAt
 	next.ExpiresAt = now.Add(s.resultTTL).Unix()
-	changed, err := s.store.CompareAndSwap(ctx, task, next, s.resultTTL)
-	if err != nil {
-		return false, imageTaskStoreError(err)
-	}
-	return changed, nil
+	return cas(ctx, task, next, s.resultTTL)
 }
 
 func imageTaskToPublic(task *ImageTaskRecord) *ImageTask {

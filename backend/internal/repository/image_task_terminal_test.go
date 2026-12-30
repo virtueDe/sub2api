@@ -18,6 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestImageTaskFallbackWithRedis(t *testing.T) {
+	// Exercise INFO, TIME and the guarded CAS against the suite's Redis server.
+	exerciseImageTaskFallback(t, fallbackTestStore(t, testRedis(t)), true)
+}
+
 func taskRedisClients(t *testing.T) (*redis.Client, *redis.Client) {
 	t.Helper()
 	redisServer, err := exec.LookPath("redis-server")

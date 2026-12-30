@@ -15,11 +15,13 @@ import (
 const imageTaskKeyPrefix = "image_task:"
 
 type imageTaskStore struct {
-	rdb *redis.Client
+	rdb             *redis.Client
+	fallbackSlot    chan struct{}
+	availableMemory func(context.Context) (uint64, error)
 }
 
 func NewImageTaskStore(rdb *redis.Client) service.ImageTaskStore {
-	return &imageTaskStore{rdb: rdb}
+	return &imageTaskStore{rdb: rdb, fallbackSlot: make(chan struct{}, 1), availableMemory: imageTaskAvailableMemory}
 }
 
 func (s *imageTaskStore) Save(ctx context.Context, task *service.ImageTaskRecord, ttl time.Duration) (timingErr error) {
@@ -34,18 +36,26 @@ func (s *imageTaskStore) Save(ctx context.Context, task *service.ImageTaskRecord
 
 // Compare the exact Go JSON bytes, not Lua numbers: user and key IDs are
 // int64. Never let an expired key or a stale upload owner publish a result.
-var imageTaskCAS = redis.NewScript(`
+const imageTaskCASCheck = `
 local current=redis.call('GET',KEYS[1])
 if not current then return -1 end
 if current~=ARGV[1] then return 0 end
+`
+const imageTaskCASSet = `
 if ARGV[3]=='0' then
     redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL')
 else
     redis.call('SET',KEYS[1],ARGV[2],'PX',ARGV[3])
 end
-return 1`)
+return 1`
+
+var imageTaskCAS = redis.NewScript(imageTaskCASCheck + imageTaskCASSet)
 
 func (s *imageTaskStore) CompareAndSwap(ctx context.Context, before, after *service.ImageTaskRecord, ttl time.Duration) (bool, error) {
+	return s.compareAndSwap(ctx, before, after, ttl, false)
+}
+
+func (s *imageTaskStore) compareAndSwap(ctx context.Context, before, after *service.ImageTaskRecord, ttl time.Duration, fallback bool) (bool, error) {
 	if before.ID != after.ID || before.UserID != after.UserID || before.APIKeyID != after.APIKeyID || before.Status != service.ImageTaskStatusProcessing {
 		return false, service.ErrImageTaskUnavailable
 	}
@@ -61,11 +71,27 @@ func (s *imageTaskStore) CompareAndSwap(ctx context.Context, before, after *serv
 	if ttl > 0 && ms == 0 {
 		ms = 1
 	}
-	changed, err := imageTaskCAS.Run(ctx, s.rdb, []string{imageTaskKey(before.ID)}, old, next, ms).Int()
+	script := imageTaskCAS
+	args := []any{old, next, ms}
+	if fallback {
+		if err := s.checkFallbackCapacity(ctx, len(next)); err != nil {
+			return false, err
+		}
+		deadline := before.ExecutionUntil
+		if before.UploadClaim != "" {
+			deadline = before.UploadUntil
+		}
+		args = append(args, deadline)
+		script = imageTaskFallbackCAS
+	}
+	changed, err := script.Run(ctx, s.rdb, []string{imageTaskKey(before.ID)}, args...).Int()
 	if err != nil {
 		return false, err
 	}
-	if changed < 0 {
+	if changed == -2 {
+		return false, errImageTaskFallbackCapacity
+	}
+	if changed == -1 {
 		return false, service.ErrImageTaskNotFound
 	}
 	return changed == 1, nil
