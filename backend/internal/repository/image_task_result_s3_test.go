@@ -54,7 +54,12 @@ func TestImageTaskPrivateResultConcurrentPublish(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
-			_, _ = w.Write(data.([]byte))
+			body, ok := data.([]byte)
+			if !ok {
+				http.Error(w, "invalid test object", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(body)
 		default:
 			http.Error(w, "unexpected operation", 400)
 		}
